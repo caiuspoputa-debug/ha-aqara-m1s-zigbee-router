@@ -1232,3 +1232,11 @@ Replace the final-octet slider with an always-visible numeric box in both static
 - Priority sounds immediately invalidate queued single-audio starts before waiting for the transport lock.
 - Superseded starts clean only the dedicated single receiver/FIFO and never use broad `nc` process-kill logic.
 - Added generation/supersede logging and diagnostics while keeping the sound transport unchanged.
+## 0.37.25 - Rejoin MQTT IO handover
+
+- Rejoin now detects MQTT IO from the hub itself, even when the Home Assistant
+  confirmation flag is stale or false.
+- MQTT IO enters UART maintenance before the JN5189 rejoin frame is sent and
+  resumes in the existing `finally` path after success, timeout or error.
+- A failed maintenance handover stops before sending the rejoin command.
+

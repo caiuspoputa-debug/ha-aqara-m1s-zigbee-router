@@ -876,18 +876,26 @@ class AqaraM1SClient:
         """Clear JN5189 Zigbee context and start steering after its reset."""
         with self._lock:
             restart_mqtt_io = False
-            if self.mqtt_io_confirmed:
-                self._close_uart_locked()
-                output = self.run_command(
-                    "if [ -x /data/m1s_router/mqtt_io_service.sh ] && "
-                    "/data/m1s_router/mqtt_io_service.sh uart-pause >/dev/null; "
-                    "then "
-                    "echo __M1S_ROUTER_MQTT_PAUSED__; fi",
-                    timeout=15.0,
-                )
-                restart_mqtt_io = "__M1S_ROUTER_MQTT_PAUSED__" in output
-                if not restart_mqtt_io:
-                    raise RuntimeError("Router MQTT IO could not enter UART maintenance")
+            self._close_uart_locked()
+            # Do not rely only on the HA-side confirmation flag here.  A hub
+            # can already have MQTT IO running after an integration reload or
+            # an older config entry while the in-memory flag is still false.
+            # In that case the old path sent the rejoin frame into an UART
+            # owned by MQTT IO and the JN5189 never acknowledged it.
+            output = self.run_command(
+                "if [ -x /data/m1s_router/mqtt_io_service.sh ] && "
+                "{ grep -q '^MQTT_IO_ENABLED=1$' /data/m1s_router/mqtt_io.conf "
+                "2>/dev/null || "
+                "/data/m1s_router/mqtt_io_service.sh status >/dev/null 2>&1; }; "
+                "then "
+                "if /data/m1s_router/mqtt_io_service.sh uart-pause >/dev/null 2>&1; "
+                "then echo __M1S_ROUTER_MQTT_PAUSED__; "
+                "else echo __M1S_ROUTER_MQTT_PAUSE_FAILED__; fi; fi",
+                timeout=15.0,
+            )
+            restart_mqtt_io = "__M1S_ROUTER_MQTT_PAUSED__" in output
+            if "__M1S_ROUTER_MQTT_PAUSE_FAILED__" in output:
+                raise RuntimeError("Router MQTT IO could not enter UART maintenance")
             try:
                 last_error: Exception | None = None
                 for attempt in range(2):
