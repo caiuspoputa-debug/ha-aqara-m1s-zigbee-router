@@ -37,7 +37,7 @@ from .const import (
     DATA_CLIENTS,
     DOMAIN,
 )
-from .client import AqaraM1SClient, NetworkChangeError, SoundStorageError
+from .client import AqaraM1SClient, NetworkChangeError, RouterMQTTResumeError, SoundStorageError
 from .device import entry_title_with_host
 from .coordinator_profile import COORDINATOR_OPTIONS
 from .sound_upload import destination_for_filename, read_uploaded_sounds
@@ -836,10 +836,14 @@ class AqaraM1SZigbeeRouterOptionsFlow(
                     await self.hass.async_add_executor_job(
                         self._client.rejoin_zigbee_network
                     )
+                except RouterMQTTResumeError:
+                    _LOGGER.exception("M1S rejoin: MQTT IO recovery unconfirmed")
+                    errors["base"] = "rejoin_mqtt_resume"
                 except (OSError, RuntimeError):
+                    _LOGGER.exception("M1S rejoin: could not confirm UART write")
                     errors["base"] = "rejoin_failed"
                 else:
-                    return self.async_create_entry(title="", data={})
+                    return self.async_abort(reason="rejoin_sent")
 
         return self.async_show_form(
             step_id="rejoin_zigbee",

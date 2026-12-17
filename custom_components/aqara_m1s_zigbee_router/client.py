@@ -70,7 +70,7 @@ UART_START_COMMAND = (
     + f"echo $! > {UART_CAT_PID}; "
     + f"nc -l -p {UART_PORT} < {UART_FIFO} > /dev/ttyS1 "
       "2>/tmp/ha_m1s_uart_nc.log & "
-    + f"echo $! > {UART_NC_PID}; sleep 1; "
+    + f"echo $! > {UART_NC_PID}; "
     + "fi"
 )
 
@@ -87,6 +87,10 @@ class NetworkChangeError(RuntimeError):
     def __init__(self, error_key: str, message: str) -> None:
         super().__init__(message)
         self.error_key = error_key
+
+
+class RouterMQTTResumeError(RuntimeError):
+    """Router MQTT IO did not confirm recovery after maintenance."""
 
 
 class RouterMQTTIOActiveError(RuntimeError):
@@ -873,80 +877,63 @@ class AqaraM1SClient:
         return result
 
     def rejoin_zigbee_network(self) -> None:
-        """Clear JN5189 Zigbee context and start steering after its reset."""
+        """Write A7 once on the router. Pairing is confirmed in Zigbee2MQTT."""
+        service = "/data/m1s_router/mqtt_io_service.sh"
         with self._lock:
-            restart_mqtt_io = False
+            if self.zigbee_role != "router" or self.coordinator_runtime_status().get("role") != "router":
+                raise RuntimeError("Rejoin requires a confirmed router")
             self._close_uart_locked()
-            # Do not rely only on the HA-side confirmation flag here.  A hub
-            # can already have MQTT IO running after an integration reload or
-            # an older config entry while the in-memory flag is still false.
-            # In that case the old path sent the rejoin frame into an UART
-            # owned by MQTT IO and the JN5189 never acknowledged it.
+            # Telnet echoes the shell source. Only match complete output lines,
+            # and assemble the markers at runtime so an echo cannot match.
             output = self.run_command(
-                "if [ -x /data/m1s_router/mqtt_io_service.sh ] && "
-                "{ grep -q '^MQTT_IO_ENABLED=1$' /data/m1s_router/mqtt_io.conf "
-                "2>/dev/null || "
-                "/data/m1s_router/mqtt_io_service.sh status >/dev/null 2>&1; }; "
-                "then "
-                "if /data/m1s_router/mqtt_io_service.sh uart-pause >/dev/null 2>&1; "
-                "then echo __M1S_ROUTER_MQTT_PAUSED__; "
-                "else echo __M1S_ROUTER_MQTT_PAUSE_FAILED__; fi; fi",
+                f"if [ -e {ROUTER_MQTT_UART_MAINTENANCE} ] || "
+                "netstat -lnt 2>/dev/null | grep -q ':1886 '; then "
+                "printf 'M1S:%s\\n' BUSY; "
+                f"elif grep -q '^MQTT_IO_ENABLED=1$' {ROUTER_MQTT_IO_CONF} 2>/dev/null || "
+                f"{service} status >/dev/null 2>&1; then "
+                f"if {service} uart-pause >/dev/null 2>&1; then "
+                "printf 'M1S:%s\\n' PAUSED; else printf 'M1S:%s\\n' FAILED; fi; "
+                "else printf 'M1S:%s\\n' LEGACY; fi",
                 timeout=15.0,
             )
-            restart_mqtt_io = "__M1S_ROUTER_MQTT_PAUSED__" in output
-            if "__M1S_ROUTER_MQTT_PAUSE_FAILED__" in output:
-                raise RuntimeError("Router MQTT IO could not enter UART maintenance")
+            lines = {line.strip() for line in output.splitlines()}
+            paused = "M1S:PAUSED" in lines
+            if not paused and "M1S:LEGACY" not in lines:
+                raise RuntimeError("Router UART busy or MQTT pause failed")
             try:
-                last_error: Exception | None = None
-                for attempt in range(2):
-                    try:
-                        sock = self._connect_uart_locked()
-
-                        # Do not let an old lux response be mistaken for the ACK.
-                        self._uart_rx.clear()
-                        sock.settimeout(0.02)
-                        while True:
-                            try:
-                                stale = sock.recv(256)
-                                if not stale:
-                                    raise ConnectionError("UART tunnel closed")
-                            except socket.timeout:
-                                break
-
-                        sock.sendall(UART_REQUEST_REJOIN)
-                        deadline = time.monotonic() + 2.5
-                        sock.settimeout(0.25)
-                        while time.monotonic() < deadline:
-                            try:
-                                chunk = sock.recv(256)
-                                if not chunk:
-                                    if UART_RESPONSE_REJOIN in self._uart_rx:
-                                        self._close_uart_locked()
-                                        return
-                                    raise ConnectionError("UART tunnel closed")
-                                self._uart_rx.extend(chunk)
-                            except socket.timeout:
-                                pass
-
-                            if UART_RESPONSE_REJOIN in self._uart_rx:
-                                self._close_uart_locked()
-                                return
-
-                        raise TimeoutError("No rejoin acknowledgement from JN5189")
-                    except (OSError, ConnectionError, TimeoutError) as err:
-                        last_error = err
-                        self._close_uart_locked()
-                        if attempt == 0:
-                            continue
-                assert last_error is not None
-                raise last_error
+                # The same raw UART as the TCP relay, without nc, FIFO or an
+                # ACK reader. Never retry a potentially completed network reset.
+                frame = "".join(f"\\{b:03o}" for b in UART_REQUEST_REJOIN)
+                guard = (
+                    f"test -e {ROUTER_MQTT_UART_MAINTENANCE}"
+                    if paused else f"test ! -e {ROUTER_MQTT_UART_MAINTENANCE}"
+                )
+                result = self._run_command_locked(
+                    f"if {guard} && ! {service} status >/dev/null 2>&1 && "
+                    "stty -F /dev/ttyS1 115200 raw -echo && "
+                    f"printf '{frame}' > /dev/ttyS1; then "
+                    "printf 'M1S:%s\\n' WRITTEN; else printf 'M1S:%s\\n' FAILED; fi",
+                    timeout=5.0,
+                )
+                if "M1S:WRITTEN" not in result.splitlines():
+                    raise RuntimeError("A7 write unconfirmed")
             finally:
-                self._close_uart_locked()
-                if restart_mqtt_io:
-                    self.run_command(
-                        "/data/m1s_router/mqtt_io_service.sh uart-resume",
-                        timeout=15.0,
-                    )
+                if paused:
+                    try:
+                        # The hub's resume script cleans up the UART and starts
+                        # the supervisor. Confirm the daemon, not just its echo.
+                        status = self.run_command(
+                            f"if [ -e {ROUTER_MQTT_UART_MAINTENANCE} ]; then "
+                            f"{service} uart-resume; fi; "
+                            f"for i in 1 2 3 4 5; do {service} status | "
+                            "grep -q '^ROUTER_MQTT_IO_RUNNING ' && "
+                            "{ printf 'M1S:%s\\n' RUNNING; break; }; sleep 1; done",
+                            timeout=15.0,
+                        )
+                        if "M1S:RUNNING" not in status.splitlines():
+                            raise RuntimeError("MQTT daemon not running")
+                    except (OSError, RuntimeError) as err:
+                        raise RouterMQTTResumeError("Check router MQTT IO") from err
 
     @staticmethod
     def _xor_checksum(data: bytes) -> int:

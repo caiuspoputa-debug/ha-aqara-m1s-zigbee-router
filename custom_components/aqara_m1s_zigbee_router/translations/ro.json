@@ -151,7 +151,8 @@
       "no_files_selected": "Selectează cel puțin un fișier pentru ștergere. / Select at least one file to delete.",
       "sound_delete_confirmation_required": "Confirmă explicit ștergerea definitivă a fișierelor selectate.",
       "rejoin_confirmation_required": "Confirmation is required before clearing the current Zigbee association.",
-      "rejoin_failed": "The JN5189 did not acknowledge the rejoin command. Verify the hub connection and compatible firmware.",
+      "rejoin_failed": "Trimiterea nu a putut fi confirmată. Verifică Zigbee2MQTT și jurnalul M1S înainte să repeți.",
+      "rejoin_mqtt_resume": "Repornirea MQTT IO nu a fost confirmată. Verifică serviciul și Zigbee2MQTT înainte să repeți comanda.",
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
       "wifi_invalid": "SSID-ul sau parola Wi-Fi nu sunt valide.",
       "wifi_change_failed": "Schimbarea Wi-Fi nu a putut fi pornită. Verifică Telnet și instalarea modulului Wi-Fi recovery.",
@@ -173,6 +174,7 @@
       "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection."
     },
     "abort": {
+      "rejoin_sent": "Comanda de rejoin a fost trimisă. Verifică asocierea în Zigbee2MQTT.",
       "coordinator_only": "Coordonatorul dedicat permite doar configurarea adresei IP și schimbarea rețelei Wi-Fi.",
       "no_managed_sounds": "Nu au fost găsite fișiere WAV în /data/musics.",
       "wifi_change_started": "Testul noii rețele Wi-Fi a fost pornit pe hub. Conexiunea poate cădea temporar. Hubul păstrează noua rețea numai după obținerea unui IPv4 proaspăt.",
