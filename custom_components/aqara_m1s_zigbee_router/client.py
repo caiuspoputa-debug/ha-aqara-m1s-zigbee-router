@@ -904,6 +904,14 @@ class AqaraM1SClient:
             )
             if "__M1S_ROUTER_MQTT_PAUSE_FAILED__" in output:
                 raise RuntimeError("Router MQTT IO could not enter UART maintenance")
+            if restart_mqtt_io:
+                # Some router agents pause their worker without creating the
+                # maintenance marker.  Without that marker UART_START_COMMAND
+                # returns the MQTT-owner guard and no local 1886 relay starts.
+                self.run_command(
+                    f"touch {ROUTER_MQTT_UART_MAINTENANCE}", timeout=15.0
+                )
+                _LOGGER.warning("M1S rejoin: UART maintenance marker armed")
             try:
                 last_error: Exception | None = None
                 for attempt in range(2):
