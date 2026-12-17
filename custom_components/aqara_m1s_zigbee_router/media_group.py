@@ -182,7 +182,8 @@ APLAY_PERIOD_TIME_US = 35000
 
 SILENCE_CHUNK = b"\x00" * CHUNK_BYTES
 
-GROUP_STOP_COMMAND = rt_group.STOP + (
+# The interactive M1S shell truncates input at about 1 KiB per line.
+GROUP_STOP_COMMAND = rt_group.STOP + "\n" + (
     f"for f in {GROUP_NC_PID} {GROUP_APLAY_PID}; do "
     '[ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; '
     "done; "
@@ -195,7 +196,7 @@ GROUP_STOP_COMMAND = rt_group.STOP + (
 
 GROUP_START_COMMAND = (
     GROUP_STOP_COMMAND
-    + f'; rm -f {GROUP_FIFO}; mkfifo {GROUP_FIFO}; '
+    + f'\nrm -f {GROUP_FIFO}; mkfifo {GROUP_FIFO}; '
     + f'nc -l -p {GROUP_PORT} </dev/null > {GROUP_FIFO} '
       '2>/tmp/aqara_m1s_group_nc.log & '
     + f'echo $! > {GROUP_NC_PID}; '
@@ -2053,7 +2054,7 @@ class AqaraM1SMediaGroupManager:
                 peer = await rt_install.ensure(self, member)
                 if member.generation != generation or not self._eligible(member):
                     raise asyncio.CancelledError
-                command = GROUP_STOP_COMMAND + "; " + rt_group.launch(member.client.host, peer)
+                command = GROUP_STOP_COMMAND + "\n" + rt_group.launch(member.client.host, peer)
             await asyncio.wait_for(
                 self.hass.async_add_executor_job(
                     member.client.run_command, command
