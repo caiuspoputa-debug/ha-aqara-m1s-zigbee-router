@@ -271,12 +271,15 @@ class AqaraM1SClient:
             return self._uart_sock
 
         output = self.run_command(UART_START_COMMAND)
+        _LOGGER.warning(
+            "M1S UART start output for %s: %s", self.host, output.strip()[-300:]
+        )
         if ROUTER_MQTT_IO_OWNER_MARKER in output:
             raise RouterMQTTIOActiveError(
                 "Persistent Router MQTT IO owns the JN5189 UART"
             )
         last_error: OSError | None = None
-        for _ in range(20):
+        for _ in range(60):
             try:
                 sock = socket.create_connection(
                     (self.host, UART_PORT), timeout=1.0
