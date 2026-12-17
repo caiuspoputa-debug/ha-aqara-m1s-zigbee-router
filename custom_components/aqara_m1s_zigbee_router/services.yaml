@@ -1,3 +1,13 @@
+set_group_receiver:
+  name: Receiver de grup sincronizat
+  description: Activează RT1 sau revine la playerul clasic la următoarea pornire a grupului. Preferința se păstrează după restart.
+  fields:
+    enabled:
+      name: Folosește RT1
+      required: true
+      selector:
+        boolean: {}
+
 play_url:
   name: Play URL
   description: Download a WAV URL to hub RAM and play with sound priority. The WAV bypasses individual media mute by default without changing it; current media gain is restored before resuming. The Router must be configured in this integration.

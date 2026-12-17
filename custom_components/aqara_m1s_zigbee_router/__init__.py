@@ -206,7 +206,10 @@ async def async_setup_entry(
         {},
     )
     if not coordinator_only and DATA_MEDIA_GROUP not in hass.data[DOMAIN]:
-        hass.data[DOMAIN][DATA_MEDIA_GROUP] = AqaraM1SMediaGroupManager(hass)
+        manager = AqaraM1SMediaGroupManager(hass)
+        hass.data[DOMAIN][DATA_MEDIA_GROUP] = manager
+        preferred = await manager.rt_store.async_load() or {}
+        manager.rt_enabled = manager.rt_preferred = preferred.get("enabled", True)
 
     hass.data[DOMAIN][DATA_CLIENTS][
         entry.entry_id
@@ -503,6 +506,19 @@ async def async_setup_entry(
         _require_media_router(selected_client)
         async_dispatcher_send(hass, sound_list_signal(selected_entry_id))
 
+    async def set_group_receiver(call: ServiceCall) -> None:
+        manager = hass.data[DOMAIN].get(DATA_MEDIA_GROUP)
+        enabled = call.data.get("enabled")
+        if manager is None or not isinstance(enabled, bool):
+            raise ValueError("Group not available or missing boolean enabled")
+        async with manager._lock:
+            await manager.rt_store.async_save({"enabled": enabled})
+            manager.rt_preferred = enabled
+            if not manager.desired_playing:
+                manager.rt_enabled = enabled
+                manager.rt_fallback = None
+            manager._signal_update()
+
     async def reset_media_group(call: ServiceCall) -> None:
         """Hard-reset only the shared M1S group audio transport."""
         group_manager = hass.data[DOMAIN].get(DATA_MEDIA_GROUP)
@@ -548,6 +564,7 @@ async def async_setup_entry(
         hass.services.async_register(DOMAIN, SERVICE_DELETE_SOUND, delete_sound)
         hass.services.async_register(DOMAIN, SERVICE_REFRESH_SOUNDS, refresh_sounds)
         hass.services.async_register(DOMAIN, SERVICE_RESET_MEDIA_GROUP, reset_media_group)
+        hass.services.async_register(DOMAIN, "set_group_receiver", set_group_receiver)
         hass.services.async_register(DOMAIN, SERVICE_RESYNC_MEDIA_GROUP, resync_media_group)
     if not hass.services.has_service(DOMAIN, SERVICE_UPDATE_MEDIA_METADATA):
         hass.services.async_register(

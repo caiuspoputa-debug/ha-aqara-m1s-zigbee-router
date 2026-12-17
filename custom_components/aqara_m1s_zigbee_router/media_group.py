@@ -45,6 +45,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+from . import rt_group
+from homeassistant.helpers.storage import Store
+
 GROUP_PORT = 12347
 GROUP_FIFO = "/tmp/aqara_m1s_group_fifo"
 GROUP_NC_PID = "/tmp/aqara_m1s_group_nc.pid"
@@ -179,7 +182,7 @@ APLAY_PERIOD_TIME_US = 35000
 
 SILENCE_CHUNK = b"\x00" * CHUNK_BYTES
 
-GROUP_STOP_COMMAND = (
+GROUP_STOP_COMMAND = rt_group.STOP + (
     f"for f in {GROUP_NC_PID} {GROUP_APLAY_PID}; do "
     '[ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; '
     "done; "
@@ -218,6 +221,7 @@ class GroupMember:
     selected: bool = True
     state: str = "waiting"
     writer: asyncio.StreamWriter | None = None
+    rt_link: rt_group.Link | None = None
     shared_cursor: int | None = None
     writer_task: asyncio.Task | None = None
     prepare_task: asyncio.Task | None = None
@@ -279,6 +283,11 @@ class AqaraM1SMediaGroupManager:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.members: dict[str, GroupMember] = {}
+        self.rt_store = Store(hass, 1, DOMAIN + ".group_receiver")
+        self.rt_preferred = True
+        self.rt_enabled = True
+        self.rt_fallback = None
+        self.rt_task = None
         self.individual_intent: set[str] = set()
         self.sound_intent: set[str] = set()
         self.entity: AqaraM1SMediaGroup | None = None
@@ -714,6 +723,10 @@ class AqaraM1SMediaGroupManager:
             timestamp = round(self._sequence * CHUNK_SECONDS, 3)
         return {
             "transport": "clocked_shared_pcm_timeline",
+            "group_receiver": "rt1" if self.rt_enabled else "legacy",
+            "group_receiver_preferred": "rt1" if self.rt_preferred else "legacy",
+            "group_receiver_fallback": self.rt_fallback,
+            "group_offset_ms": {m.client.host: m.rt_link.delta for m in self.ready_members if m.rt_link},
             "architecture": "google_home_style_coordinator_independent_receivers",
             "stream_sequence": self._sequence,
             "tcp_batch_periods": GROUP_TRANSPORT_BATCH_CHUNKS,
@@ -1542,6 +1555,11 @@ class AqaraM1SMediaGroupManager:
         )
 
         eligible = [m for m in self.members.values() if self._eligible(m)]
+        if reason in ("user_play", "manual_resync", "service_resync"):
+            self.rt_fallback = None
+        self.rt_enabled = self.rt_preferred and not self.rt_fallback and all(
+            m.client.host in rt_group.HOSTS for m in eligible
+        )
         required_ready_members = (
             min(len(eligible), PERIODIC_RECEIVER_RESYNC_MIN_MEMBERS)
             if manual_group_resync
@@ -1581,6 +1599,10 @@ class AqaraM1SMediaGroupManager:
             else:
                 await asyncio.sleep(START_COHORT_GRACE_SECONDS)
 
+        if self.rt_enabled:
+            if pending:
+                await asyncio.wait(pending, timeout=2.5)
+            await self._rt_check_start()
         if len(self.active_members) < required_ready_members:
             self._last_failure = "no_group_member_ready"
             if manual_group_resync:
@@ -1605,7 +1627,27 @@ class AqaraM1SMediaGroupManager:
 
         await self._start_ffmpeg_locked()
 
+    async def _rt_check_start(self) -> None:
+        if not self.rt_enabled or not self.desired_playing:
+            return
+        cohort = [m for m in self.members.values() if self._eligible(m)]
+        if not cohort or all(m.rt_link and m.writer for m in cohort):
+            return
+        self.rt_enabled = False
+        self.rt_fallback = "receiver_not_ready"
+        _LOGGER.warning("RT startup incomplete, switching group to legacy before PCM")
+        self._cohort_realigning = True
+        try:
+            await asyncio.gather(*(self._detach_member(m.entry_id, stop_remote=True,
+                new_state="waiting_for_sync") for m in cohort))
+            if self.desired_playing:
+                await asyncio.gather(*(self._prepare_member(m, initial=True)
+                    for m in cohort if self._eligible(m)), return_exceptions=True)
+        finally:
+            self._cohort_realigning = False
+
     async def _start_ffmpeg_locked(self) -> None:
+        await self._rt_check_start()
         if not self.media_url or not self.desired_playing:
             return
         ffmpeg = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
@@ -1734,6 +1776,9 @@ class AqaraM1SMediaGroupManager:
         self._source_rebuffering = False
         self._playout_epoch_monotonic = None
         self._generation += 1
+        if self.rt_task:
+            self.rt_task.cancel()
+            self.rt_task = None
         self._cohort_alignment.reset()
         self._receiver_timing_guard.reset()
         self._last_timing_samples.clear()
@@ -1987,12 +2032,18 @@ class AqaraM1SMediaGroupManager:
             await member.local_audio.async_prepare(self._member_local_gain(member))
             if member.generation != generation or not self._eligible(member):
                 raise asyncio.CancelledError
+            native = self.rt_enabled
+            command = GROUP_START_COMMAND
+            if native:
+                command = GROUP_STOP_COMMAND + "; " + rt_group.launch(member.client.host)
             await asyncio.wait_for(
                 self.hass.async_add_executor_job(
-                    member.client.run_command, GROUP_START_COMMAND
+                    member.client.run_command, command
                 ),
                 timeout=MEMBER_REMOTE_START_TIMEOUT,
             )
+            if native:
+                member.rt_link = await rt_group.Link.connect(member.client.host)
             last_error: Exception | None = None
             for _ in range(MEMBER_CONNECT_ATTEMPTS):
                 try:
@@ -2006,6 +2057,8 @@ class AqaraM1SMediaGroupManager:
                     await asyncio.sleep(MEMBER_CONNECT_RETRY_DELAY)
             if writer is None:
                 raise ConnectionError(f"group receiver unavailable: {last_error}")
+            if native:
+                await member.rt_link.ready()
             if member.generation != generation or not self._eligible(member):
                 raise asyncio.CancelledError
 
@@ -2060,8 +2113,16 @@ class AqaraM1SMediaGroupManager:
             # connection obtained just then must not survive as an orphan writer.
             if writer is not None:
                 writer.close()
+            if member.rt_link:
+                member.rt_link.close()
+                member.rt_link = None
             raise
         except Exception as err:
+            if writer:
+                writer.close()
+            if member.rt_link:
+                member.rt_link.close()
+                member.rt_link = None
             member.last_error = str(err)
             member.ready_for_fanout = False
             self._set_member_retry(member, failed=True)
@@ -2365,6 +2426,9 @@ class AqaraM1SMediaGroupManager:
             return
         member.generation += 1
         prepare_task = member.prepare_task
+        if member.rt_link:
+            member.rt_link.close()
+            member.rt_link = None
         member.prepare_task = None
         task = member.writer_task
         member.writer_task = None
@@ -2480,6 +2544,21 @@ class AqaraM1SMediaGroupManager:
         if not successful:
             raise RuntimeError("no group receiver accepted initial PCM prefill")
 
+        if self.rt_enabled:
+            links = [m.rt_link for m in successful if m.rt_link]
+            try:
+                if len(links) != len(successful):
+                    raise ConnectionError("RT missing during prefill")
+                await rt_group.start(links)
+            except Exception:
+                self.rt_fallback = "arm_failed"
+                raise
+            if self.rt_task:
+                self.rt_task.cancel()
+            self.rt_task = self.hass.async_create_background_task(
+                rt_group.monitor(self, links, generation), "m1s_rt_clock"
+            )
+
         async with self._fanout_lock:
             for chunk in prime_pcm:
                 self._pcm_history.append((self._sequence, chunk))
@@ -2543,6 +2622,14 @@ class AqaraM1SMediaGroupManager:
 
         try:
             await asyncio.wait_for(drain_tail(), timeout=WRITER_DRAIN_TIMEOUT)
+            if generation == self._generation and self.rt_enabled:
+                if self.rt_task:
+                    self.rt_task.cancel()
+                    self.rt_task = None
+                await asyncio.wait_for(asyncio.gather(*(
+                    m.rt_link.drain(m.writer) for m in self.ready_members
+                    if m.rt_link and m.writer
+                ), return_exceptions=True), 4.0)
         except asyncio.TimeoutError:
             pass
 
@@ -2763,6 +2850,8 @@ class AqaraM1SMediaGroupManager:
                 while not self._shutting_down:
                     data = await process.stdout.read(CHUNK_BYTES * 8)
                     if not data:
+                        if buffer and generation == self._generation and self.desired_playing:
+                            await source_queue.put(bytes(buffer).ljust(CHUNK_BYTES, b"\x00"))
                         break
                     if generation != self._generation:
                         buffer.clear()
