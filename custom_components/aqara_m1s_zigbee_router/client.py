@@ -896,6 +896,14 @@ class AqaraM1SClient:
             restart_mqtt_io = "__M1S_ROUTER_MQTT_PAUSED__" in output
             if "__M1S_ROUTER_MQTT_PAUSE_FAILED__" in output:
                 raise RuntimeError("Router MQTT IO could not enter UART maintenance")
+            if restart_mqtt_io:
+                # The persistent MQTT owner is paused, but an older temporary
+                # HA UART relay can still be listening on 1886.  If it is
+                # reused, the rejoin frame never reaches /dev/ttyS1 and the
+                # JN5189 ACK is lost.  Stop only the temporary relay PIDs; the
+                # persistent owner is resumed in the finally block below.
+                self.run_command(UART_STOP_COMMAND, timeout=15.0)
+                time.sleep(0.25)
             try:
                 last_error: Exception | None = None
                 for attempt in range(2):
