@@ -1,9 +1,9 @@
 set_group_receiver:
   name: Receiver de grup sincronizat
-  description: Activează RT1 sau revine la playerul clasic la următoarea pornire a grupului. Preferința se păstrează după restart.
+  description: Activează RT2 sau revine la playerul clasic la următoarea pornire a grupului. Preferința se păstrează după restart.
   fields:
     enabled:
-      name: Folosește RT1
+      name: Folosește RT2
       required: true
       selector:
         boolean: {}

@@ -238,6 +238,21 @@ async def async_setup_entry(
             coordinator,
             local_audio,
         )
+        # A router configured while offline can come up long before first Play.
+        member = group_manager.members[entry.entry_id]
+        was_available = bool(coordinator.last_update_success)
+        def on_router_availability():
+            nonlocal was_available
+            online = bool(coordinator.last_update_success)
+            came_online = online and not was_available
+            was_available = online
+            if (came_online and group_manager.rt_preferred and not member.rt_peer
+                    and group_manager.members.get(entry.entry_id) is member):
+                from .rt_install import prepare_new
+                hass.async_create_background_task(
+                    prepare_new(group_manager, member), f"m1s_rt2_online_{entry.entry_id}"
+                )
+        entry.async_on_unload(coordinator.async_add_listener(on_router_availability))
         radio_player.set_group_manager(group_manager)
         hass.data[DOMAIN][DATA_SOUND_PLAYERS][entry.entry_id] = AqaraM1SSoundPlayer(
             hass, client, entry.entry_id, radio_player, group_manager, local_audio

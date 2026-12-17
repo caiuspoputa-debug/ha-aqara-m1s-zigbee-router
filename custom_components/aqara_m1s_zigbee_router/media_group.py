@@ -45,7 +45,7 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-from . import rt_group
+from . import rt_group, rt_install
 from homeassistant.helpers.storage import Store
 
 GROUP_PORT = 12347
@@ -222,6 +222,9 @@ class GroupMember:
     state: str = "waiting"
     writer: asyncio.StreamWriter | None = None
     rt_link: rt_group.Link | None = None
+    rt_peer: str | None = None
+    rt_install_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    rt_install_error: str | None = None
     shared_cursor: int | None = None
     writer_task: asyncio.Task | None = None
     prepare_task: asyncio.Task | None = None
@@ -288,6 +291,9 @@ class AqaraM1SMediaGroupManager:
         self.rt_enabled = True
         self.rt_fallback = None
         self.rt_task = None
+        self.rt_rejoins = 0
+        self.rt_last_rejoin = None
+        self.rt_finishing = False
         self.individual_intent: set[str] = set()
         self.sound_intent: set[str] = set()
         self.entity: AqaraM1SMediaGroup | None = None
@@ -387,6 +393,10 @@ class AqaraM1SMediaGroupManager:
             was_online=online,
             online_since_monotonic=time.monotonic() if online else None,
         )
+        if online and local_audio is not None and self.rt_preferred:
+            self.hass.async_create_background_task(
+                rt_install.prepare_new(self, self.members[entry_id]), f"m1s_rt2_install_{entry_id}"
+            )
         self._membership_last_change_monotonic = time.monotonic()
         self._signal_update()
 
@@ -723,8 +733,11 @@ class AqaraM1SMediaGroupManager:
             timestamp = round(self._sequence * CHUNK_SECONDS, 3)
         return {
             "transport": "clocked_shared_pcm_timeline",
-            "group_receiver": "rt1" if self.rt_enabled else "legacy",
-            "group_receiver_preferred": "rt1" if self.rt_preferred else "legacy",
+            "group_receiver": "rt2" if self.rt_enabled else "legacy",
+            "group_receiver_preferred": "rt2" if self.rt_preferred else "legacy",
+            "single_receiver_rejoins": self.rt_rejoins,
+            "last_single_rejoin": self.rt_last_rejoin,
+            "rt_install_errors": {m.client.host:m.rt_install_error for m in self.members.values() if m.rt_install_error},
             "group_receiver_fallback": self.rt_fallback,
             "group_offset_ms": {m.client.host: m.rt_link.delta for m in self.ready_members if m.rt_link},
             "architecture": "google_home_style_coordinator_independent_receivers",
@@ -736,13 +749,13 @@ class AqaraM1SMediaGroupManager:
             "tcp_batch_bytes": GROUP_TRANSPORT_BATCH_CHUNKS * CHUNK_BYTES,
             "tcp_batch_pending_periods": max(0, self._sequence - self._transport_released_sequence),
             "stream_timestamp_seconds": timestamp,
-            "sync_lead_seconds": SYNC_LEAD_SECONDS,
+            "sync_lead_seconds": self._prefill_target() * CHUNK_SECONDS,
             "initial_preroll_seconds": INITIAL_PREROLL_SECONDS,
             "join_boundary_seconds": JOIN_BOUNDARY_SECONDS,
             "group_jitter_buffer_seconds": GROUP_JITTER_BUFFER_SECONDS,
             "group_prebuffer_seconds": GROUP_PREBUFFER_SECONDS,
             "group_rebuffer_resume_seconds": GROUP_REBUFFER_RESUME_SECONDS,
-            "group_remote_prefill_seconds": GROUP_REMOTE_PREFILL_SECONDS,
+            "group_remote_prefill_seconds": self._prefill_target() * CHUNK_SECONDS,
             "hard_sync_loss_threshold_ms": int(
                 GROUP_HARD_SYNC_LOSS_SECONDS * 1000
             ),
@@ -781,7 +794,7 @@ class AqaraM1SMediaGroupManager:
                 SOFT_RESYNC_DRIFT_THRESHOLD_FRAMES * 1000 / PCM_RATE
             ),
             "receiver_resync_interval_seconds": PERIODIC_RECEIVER_RESYNC_SECONDS,
-            "automatic_cohort_rebuild_enabled": True,
+            "automatic_cohort_rebuild_enabled": not self.rt_enabled,
             "automatic_cohort_cooldown_seconds": COHORT_ALIGNMENT_COOLDOWN_SECONDS,
             "cohort_alignment_pending": self._cohort_alignment.reason,
             "cohort_realigning": self._cohort_realigning,
@@ -1313,6 +1326,9 @@ class AqaraM1SMediaGroupManager:
                 member.shared_cursor = None
                 writer = member.writer
                 member.writer = None
+                if member.rt_link:
+                    member.rt_link.close()
+                    member.rt_link = None
                 member.join_at_sequence = None
                 member.ready_for_fanout = False
                 member.consecutive_drain_timeouts = 0
@@ -1557,9 +1573,7 @@ class AqaraM1SMediaGroupManager:
         eligible = [m for m in self.members.values() if self._eligible(m)]
         if reason in ("user_play", "manual_resync", "service_resync"):
             self.rt_fallback = None
-        self.rt_enabled = self.rt_preferred and not self.rt_fallback and all(
-            m.client.host in rt_group.HOSTS for m in eligible
-        )
+        self.rt_enabled = self.rt_preferred and not self.rt_fallback
         required_ready_members = (
             min(len(eligible), PERIODIC_RECEIVER_RESYNC_MIN_MEMBERS)
             if manual_group_resync
@@ -1701,6 +1715,7 @@ class AqaraM1SMediaGroupManager:
         self._generation += 1
         generation = self._generation
         self._stream_intent_generation = self._intent_generation
+        self.rt_finishing = False
         self._sequence = 0
         self._pcm_history.clear()
         self._transport_batch_origin = 0
@@ -1748,7 +1763,7 @@ class AqaraM1SMediaGroupManager:
             int(CHUNK_SECONDS * 1000),
             int(GROUP_JITTER_BUFFER_SECONDS * 1000),
             int(GROUP_PREBUFFER_SECONDS * 1000),
-            int(GROUP_REMOTE_PREFILL_SECONDS * 1000),
+            round(self._prefill_target() * CHUNK_SECONDS * 1000),
         )
 
     @staticmethod
@@ -2035,7 +2050,10 @@ class AqaraM1SMediaGroupManager:
             native = self.rt_enabled
             command = GROUP_START_COMMAND
             if native:
-                command = GROUP_STOP_COMMAND + "; " + rt_group.launch(member.client.host)
+                peer = await rt_install.ensure(self, member)
+                if member.generation != generation or not self._eligible(member):
+                    raise asyncio.CancelledError
+                command = GROUP_STOP_COMMAND + "; " + rt_group.launch(member.client.host, peer)
             await asyncio.wait_for(
                 self.hass.async_add_executor_job(
                     member.client.run_command, command
@@ -2123,6 +2141,7 @@ class AqaraM1SMediaGroupManager:
             if member.rt_link:
                 member.rt_link.close()
                 member.rt_link = None
+            member.rt_peer = None
             member.last_error = str(err)
             member.ready_for_fanout = False
             self._set_member_retry(member, failed=True)
@@ -2194,7 +2213,9 @@ class AqaraM1SMediaGroupManager:
     async def _prime_late_join_member(
         self, member: GroupMember, generation: int
     ) -> None:
-        """Wait silently for a common alignment rather than replaying history."""
+        """Native joins run separately once the initial cohort has started."""
+        if self.rt_enabled:
+            return
         if member.generation != generation or not self._eligible(member):
             return
         self._cohort_alignment.request(
@@ -2204,6 +2225,22 @@ class AqaraM1SMediaGroupManager:
             "M1S group late receiver staged member=%s host=%s "
             "action=wait_for_common_prefill ready=false",
             member.diagnostic_name, member.client.host,
+        )
+
+    def _schedule_rt_join(self, member: GroupMember) -> None:
+        generation = member.generation
+        async def run_join():
+            try:
+                await rt_group.rejoin(self, member, generation)
+            except Exception as exc:
+                if generation == member.generation and not self.rt_finishing:
+                    self._schedule_isolate_member(member, reason=f"RT2 join: {exc}")
+            finally:
+                if member.prepare_task is asyncio.current_task():
+                    member.prepare_task = None
+                self._signal_update()
+        member.prepare_task = self.hass.async_create_background_task(
+            run_join(), f"m1s_single_rejoin_{member.entry_id}"
         )
 
     async def _realign_receiver_cohort(
@@ -2484,13 +2521,20 @@ class AqaraM1SMediaGroupManager:
                 timeout=MEMBER_REMOTE_STOP_TIMEOUT,
             )
 
+    def _prefill_target(self) -> int:
+        # Preserve timing of finite streams such as YouTube and local files.
+        if self.rt_enabled and str(self.media_id or "").startswith(RADIO_BROWSER_MEDIA_PREFIX):
+            return 60
+        return GROUP_REMOTE_PREFILL_CHUNKS
+
     async def _prime_initial_cohort(
         self, source_queue: asyncio.Queue[bytes], generation: int
     ) -> None:
         """Give every initial receiver the same real PCM cushion before clock start."""
         intent_generation = self._intent_generation
         prime_raw: list[bytes] = []
-        while len(prime_raw) < GROUP_REMOTE_PREFILL_CHUNKS:
+        target = self._prefill_target()
+        while len(prime_raw) < target:
             try:
                 prime_raw.append(source_queue.get_nowait())
             except asyncio.QueueEmpty:
@@ -2556,7 +2600,7 @@ class AqaraM1SMediaGroupManager:
             if self.rt_task:
                 self.rt_task.cancel()
             self.rt_task = self.hass.async_create_background_task(
-                rt_group.monitor(self, links, generation), "m1s_rt_clock"
+                rt_group.monitor(self, generation), "m1s_rt_clock"
             )
 
         async with self._fanout_lock:
@@ -2603,6 +2647,8 @@ class AqaraM1SMediaGroupManager:
 
     async def _flush_fanout_tail(self, generation: int) -> None:
         """Release a short EOF burst without replaying data after Stop/replacement."""
+        if generation == self._generation:
+            self.rt_finishing = True
         async def drain_tail() -> None:
             async with self._fanout_condition:
                 if generation != self._generation or not self.desired_playing:
@@ -2928,7 +2974,11 @@ class AqaraM1SMediaGroupManager:
                     if not member.ready_for_fanout and self._eligible(member)
                     and member.prepare_task is None
                 ]
-                if staged:
+                if self.rt_enabled:
+                    if not self.rt_finishing:
+                        for member in staged:
+                            self._schedule_rt_join(member)
+                elif staged:
                     self._cohort_alignment.request(
                         time.monotonic(), "returning_receivers"
                     )
@@ -2937,7 +2987,7 @@ class AqaraM1SMediaGroupManager:
                 ) or (self._cohort_alignment.reason or "").startswith("returning_receiver:"):
                     self._cohort_alignment.pending_since = None
                     self._cohort_alignment.reason = None
-                if self._cohort_alignment.due(
+                if not self.rt_enabled and self._cohort_alignment.due(
                     time.monotonic(), has_receivers=bool(self.active_members),
                     has_healthy=bool(self.ready_members),
                 ):
@@ -3113,7 +3163,7 @@ class AqaraM1SMediaGroupManager:
         ALSA queue delay is only a proxy. Implausible/stale/slow samples and
         transport catch-up are not evidence of acoustic alignment or drift.
         """
-        if self._cohort_realigning:
+        if self.rt_enabled or self._cohort_realigning:
             return
         now = time.monotonic()
         members = [
