@@ -7,6 +7,7 @@ import wave
 import hashlib
 import shlex
 import secrets
+import logging
 from pathlib import Path, PurePosixPath
 from dataclasses import dataclass, field
 from typing import Callable
@@ -41,6 +42,8 @@ SOUND_STORAGE_MIN_FREE_BYTES = 8 * 1024 * 1024
 ONLINE_CHECK_ATTEMPTS = 3
 ONLINE_CHECK_TIMEOUT_SECONDS = 2.0
 ONLINE_CHECK_RETRY_DELAY_SECONDS = 0.2
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _upload_cleanup_command() -> str:
@@ -875,6 +878,7 @@ class AqaraM1SClient:
     def rejoin_zigbee_network(self) -> None:
         """Clear JN5189 Zigbee context and start steering after its reset."""
         with self._lock:
+            _LOGGER.warning("M1S rejoin: starting UART maintenance for %s", self.host)
             restart_mqtt_io = False
             self._close_uart_locked()
             # Do not rely only on the HA-side confirmation flag here.  A hub
@@ -894,16 +898,12 @@ class AqaraM1SClient:
                 timeout=15.0,
             )
             restart_mqtt_io = "__M1S_ROUTER_MQTT_PAUSED__" in output
+            _LOGGER.warning(
+                "M1S rejoin: uart-pause output=%s mqtt_paused=%s",
+                output.strip()[-300:], restart_mqtt_io,
+            )
             if "__M1S_ROUTER_MQTT_PAUSE_FAILED__" in output:
                 raise RuntimeError("Router MQTT IO could not enter UART maintenance")
-            if restart_mqtt_io:
-                # The persistent MQTT owner is paused, but an older temporary
-                # HA UART relay can still be listening on 1886.  If it is
-                # reused, the rejoin frame never reaches /dev/ttyS1 and the
-                # JN5189 ACK is lost.  Stop only the temporary relay PIDs; the
-                # persistent owner is resumed in the finally block below.
-                self.run_command(UART_STOP_COMMAND, timeout=15.0)
-                time.sleep(0.25)
             try:
                 last_error: Exception | None = None
                 for attempt in range(2):
@@ -922,6 +922,10 @@ class AqaraM1SClient:
                                 break
 
                         sock.sendall(UART_REQUEST_REJOIN)
+                        _LOGGER.warning(
+                            "M1S rejoin: sent A7 request to %s on UART port %s",
+                            self.host, UART_PORT,
+                        )
                         deadline = time.monotonic() + 2.5
                         sock.settimeout(0.25)
                         while time.monotonic() < deadline:
@@ -934,11 +938,20 @@ class AqaraM1SClient:
                                 pass
 
                             if UART_RESPONSE_REJOIN in self._uart_rx:
+                                _LOGGER.warning(
+                                    "M1S rejoin: received ACK from %s rx=%s",
+                                    self.host, bytes(self._uart_rx).hex(),
+                                )
                                 self._close_uart_locked()
                                 return
 
+                        _LOGGER.error(
+                            "M1S rejoin: no ACK from %s rx=%s",
+                            self.host, bytes(self._uart_rx).hex(),
+                        )
                         raise TimeoutError("No rejoin acknowledgement from JN5189")
                     except (OSError, ConnectionError, TimeoutError) as err:
+                        _LOGGER.exception("M1S rejoin attempt failed for %s: %s", self.host, err)
                         last_error = err
                         self._close_uart_locked()
                         if attempt == 0:
