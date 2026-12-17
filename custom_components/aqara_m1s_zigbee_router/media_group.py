@@ -784,7 +784,8 @@ class AqaraM1SMediaGroupManager:
             "excluded_hubs": sorted(by_state.get("excluded", [])),
             "last_failure": self._last_failure,
             "watchdog_restart_attempts": self._watchdog_attempts,
-            "rejoin_sync_mode": "coalesced_common_receiver_prefill",
+            "rejoin_sync_mode": "single_receiver" if self.rt_enabled else "coalesced_common_receiver_prefill",
+            "automatic_legacy_fallback": False,
             "full_resync_count": self._full_resync_count,
             "last_full_resync_reason": self._last_full_resync_reason,
             "full_resync_retry_seconds": FULL_RESYNC_RETRY_SECONDS,
@@ -1572,9 +1573,9 @@ class AqaraM1SMediaGroupManager:
         )
 
         eligible = [m for m in self.members.values() if self._eligible(m)]
-        if reason in ("user_play", "manual_resync", "service_resync"):
-            self.rt_fallback = None
-        self.rt_enabled = self.rt_preferred and not self.rt_fallback
+        # Only the persisted user preference may select the legacy backend.
+        self.rt_fallback = None
+        self.rt_enabled = self.rt_preferred
         required_ready_members = (
             min(len(eligible), PERIODIC_RECEIVER_RESYNC_MIN_MEMBERS)
             if manual_group_resync
@@ -1617,7 +1618,6 @@ class AqaraM1SMediaGroupManager:
         if self.rt_enabled:
             if pending:
                 await asyncio.wait(pending, timeout=2.5)
-            await self._rt_check_start()
         if len(self.active_members) < required_ready_members:
             self._last_failure = "no_group_member_ready"
             if manual_group_resync:
@@ -1642,27 +1642,7 @@ class AqaraM1SMediaGroupManager:
 
         await self._start_ffmpeg_locked()
 
-    async def _rt_check_start(self) -> None:
-        if not self.rt_enabled or not self.desired_playing:
-            return
-        cohort = [m for m in self.members.values() if self._eligible(m)]
-        if not cohort or all(m.rt_link and m.writer for m in cohort):
-            return
-        self.rt_enabled = False
-        self.rt_fallback = "receiver_not_ready"
-        _LOGGER.warning("RT startup incomplete, switching group to legacy before PCM")
-        self._cohort_realigning = True
-        try:
-            await asyncio.gather(*(self._detach_member(m.entry_id, stop_remote=True,
-                new_state="waiting_for_sync") for m in cohort))
-            if self.desired_playing:
-                await asyncio.gather(*(self._prepare_member(m, initial=True)
-                    for m in cohort if self._eligible(m)), return_exceptions=True)
-        finally:
-            self._cohort_realigning = False
-
     async def _start_ffmpeg_locked(self) -> None:
-        await self._rt_check_start()
         if not self.media_url or not self.desired_playing:
             return
         ffmpeg = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
@@ -2049,12 +2029,13 @@ class AqaraM1SMediaGroupManager:
             if member.generation != generation or not self._eligible(member):
                 raise asyncio.CancelledError
             native = self.rt_enabled
-            command = GROUP_START_COMMAND
             if native:
                 peer = await rt_install.ensure(self, member)
                 if member.generation != generation or not self._eligible(member):
                     raise asyncio.CancelledError
                 command = GROUP_STOP_COMMAND + "\n" + rt_group.launch(member.client.host, peer)
+            else:
+                command = GROUP_START_COMMAND
             await asyncio.wait_for(
                 self.hass.async_add_executor_job(
                     member.client.run_command, command
@@ -2596,7 +2577,7 @@ class AqaraM1SMediaGroupManager:
                     raise ConnectionError("RT missing during prefill")
                 await rt_group.start(links)
             except Exception:
-                self.rt_fallback = "arm_failed"
+                self._last_failure = "rt2_arm_failed"
                 raise
             if self.rt_task:
                 self.rt_task.cancel()
