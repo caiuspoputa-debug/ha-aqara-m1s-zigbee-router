@@ -73,7 +73,7 @@ UART_START_COMMAND = (
     + f"echo $! > {UART_CAT_PID}; "
     + f"nc -l -p {UART_PORT} < {UART_FIFO} > /dev/ttyS1 "
       "2>/tmp/ha_m1s_uart_nc.log & "
-    + f"echo $! > {UART_NC_PID}; "
+    + f"echo $! > {UART_NC_PID}; sleep 1; "
     + "fi"
 )
 
