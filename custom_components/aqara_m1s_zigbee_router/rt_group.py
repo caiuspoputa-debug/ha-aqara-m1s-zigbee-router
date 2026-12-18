@@ -8,6 +8,13 @@ from .rt_servo import Servo
 
 _LOG = logging.getLogger(__name__)
 from .rt_install import BIN, address
+
+CONTROL_TIMEOUT = 1.0
+PERIOD_US = 35_000
+# A single network delay must not change the rate of the entire group.
+# Allow ordinary drift and up to four full ALSA periods of disagreement.
+MAX_PHASE_SPREAD_US = 4 * PERIOD_US
+
 PID = "/tmp/m1s_group_rt1.pid"
 STOP = (
     f'if [ -f {PID} ]; then p=$(cat {PID}); '
@@ -32,6 +39,7 @@ class Link:
     def __init__(self,reader,writer):
         self.reader,self.writer=reader,writer
         self.lock=asyncio.Lock()
+        self._reply_due = False
         self.goal=None
         self.origin=0
         self.servo=Servo()
@@ -49,22 +57,61 @@ class Link:
     def close(self):
         self.writer.close()
 
-    async def query(self,pkt=b'Q'):
+    async def _read_reply(self):
+        # RT2.29 sends one line for every Q, S and R, without a request ID.
+        # Read in this task so cancellation cannot happen between consuming a
+        # line in a child task and clearing _reply_due in the parent.
+        async with asyncio.timeout(CONTROL_TIMEOUT):
+            line = await self.reader.readline()
+            self._reply_due = False
+        if not line or not line.endswith(b'\n'):
+            raise ConnectionError("RT receiver closed")
+        return line
+
+    async def query(self, pkt=b'Q'):
         async with self.lock:
-            a=now()
+            if self._reply_due:
+                # The previous read timed out or was cancelled. TCP preserves
+                # order. A second timeout here must not enqueue another query.
+                await self._read_reply()
+                _LOG.debug("RT2 discarded a delayed control reply")
+            a = now()
             self.writer.write(pkt)
-            line=await asyncio.wait_for(self.reader.readline(),1.0)
-            b=now()
-            if not line:
-                raise ConnectionError("RT receiver closed")
-            t,state,n,d,at,first,shift,rate,u=map(int,line.split())
-            return b-a-(u-t),(t+u-a-b)/2,state,n,d,at,shift
+            self._reply_due = True
+            line = await self._read_reply()
+            b = now()
+            t, state, n, d, at, first, shift, rate, u = map(int, line.split())
+            rtt = b - a - (u - t)
+            # A status response can still be useful for ready()/drain() even
+            # when its timing is unsuitable for the servo.
+            if (u < t or rtt < 0 or b - a > CONTROL_TIMEOUT * 1_000_000
+                    or (state == 2 and not 0 <= u - at <= 3 * PERIOD_US)):
+                rtt = float("inf")
+            return rtt, (t + u - a - b) / 2, state, n, d, at, shift
 
     async def batch(self):
-        rows=sorted([await self.query() for _ in range(11)])[:3]
-        rt,_,state,n,d,at,shift=rows[0]
-        offset=statistics.median(r[1] for r in rows)
-        return rt,offset,state,d,at-offset-(n*1120-d)*31.25-self.origin*35000,shift/32000000
+        rows = [await self.query() for _ in range(11)]
+        state = rows[-1][2]
+        # Do not mix PREPARED and PLAYING or take a stale PCM timestamp
+        # simply because that individual reply happened to arrive fastest.
+        good = sorted(r for r in rows if r[2] == state and r[0] < float("inf")
+                      and (state != 2 or r[3] >= 1 and r[4] in (4480, 8960)))[:3]
+        if len(good) < 3:
+            raise ConnectionError("RT2 insufficient fresh clock samples")
+        offset = statistics.median(r[1] for r in good)
+        # Keep the existing best-RTT estimator for a clean group. If one
+        # period timestamp is an outlier, take a coherent sample instead.
+        def epoch(row):
+            return row[5] - (row[3] * 1120 - row[4]) * 31.25 - self.origin * PERIOD_US
+        best = good[0]
+        if state == 2:
+            middle = statistics.median(epoch(r) for r in good)
+            coherent = [r for r in good if abs(epoch(r) - middle) < PERIOD_US / 2]
+            if len(coherent) < 2:
+                raise ConnectionError("RT2 inconsistent PCM timestamps")
+            best = coherent[0]
+        return (max(best[0], good[1][0]), offset, state, best[4],
+                epoch(best) - offset, best[6] / 32_000_000)
 
     async def ready(self):
         for _ in range(15):
@@ -90,6 +137,24 @@ async def start(links):
     goal=now()+300000
     await asyncio.gather(*(l.arm(goal,r[1]) for l,r in zip(links,readings)))
 
+def _running_clocks(samples, max_rtt):
+    """Keep only reliable, mutually plausible references for sync and join."""
+    valid = [(link, row) for link, row in samples
+             if isinstance(row, tuple) and row[2] == 2
+             and row[3] in (4480, 8960) and 0 <= row[0] < max_rtt]
+    if len(valid) < 2:
+        return valid
+    # Compare audible positions after compensating for resampling, including
+    # each late joiner's origin. For two conflicting clocks neither can vote.
+    center = statistics.median(r[4] - r[5] for _, r in valid)
+    tolerance = MAX_PHASE_SPREAD_US / 2 if len(valid) == 2 else MAX_PHASE_SPREAD_US
+    agreed = [(link, r) for link, r in valid if abs(r[4] - r[5] - center) <= tolerance]
+    if len(agreed) != len(valid):
+        _LOG.debug("RT2 clock agreement: %d of %d running receivers", len(agreed), len(valid))
+    if len(agreed) <= len(valid) // 2:
+        return []
+    return agreed
+
 async def rejoin(manager,member,generation):
     """Prime only this writer. Convert its block zero to the group's sequence."""
     link=member.rt_link
@@ -105,9 +170,10 @@ async def rejoin(manager,member,generation):
     local=samples[0]
     if not valid() or not isinstance(local,tuple) or local[2]!=1 or local[0]>12000:
         raise ConnectionError("RT2 join clock unavailable")
-    epochs=[r[4]-r[5] for r in samples[1:] if isinstance(r,tuple)
-            and r[2]==2 and r[3] in (4480,8960) and r[0]<10000]
-    if others and not epochs:
+    current = [m.rt_link for m in manager.ready_members if m is not member and m.rt_link]
+    peers = ((l, r) for l, r in zip(others, samples[1:]) if l in current)
+    epochs = [r[4] - r[5] for _, r in _running_clocks(peers, 10000)]
+    if (others or current) and not epochs:
         raise ConnectionError("RT2 no reliable running reference")
     async with manager._fanout_lock:
         if not valid():
@@ -154,10 +220,16 @@ async def monitor(manager,generation):
         if not active:
             continue
         rows=await asyncio.gather(*(l.batch() for l in active),return_exceptions=True)
-        valid=[(l,r) for l,r in zip(active,rows) if isinstance(r,tuple) and r[2]==2 and r[3] in (4480,8960) and r[0]<8000]
+        if manager._generation != generation or manager.rt_finishing:
+            return
+        current = [m.rt_link for m in manager.ready_members if m.rt_link and not m.rt_link.writer.is_closing()]
+        peers = ((l, r) for l, r in zip(active, rows) if l in current)
+        valid = _running_clocks(peers, 8000)
+        for link in active:
+            link.delta = None
         if len(valid)<2:
             continue
-        if previous in active and previous not in [l for l,_ in valid]:
+        if previous in current and previous not in [l for l,_ in valid]:
             continue
         master,ref=next(((l,r) for l,r in valid if l is previous),valid[0])
         if previous is not master:
