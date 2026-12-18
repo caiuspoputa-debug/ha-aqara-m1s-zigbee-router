@@ -1,6 +1,10 @@
-# Aqara M1S Zigbee Coordinator + Router v0.37.24
+# Aqara M1S Zigbee Coordinator + Router
 
-With coordinator supervision enabled, an unexpected Zigbee2MQTT stop now triggers bounded recovery after the usual readiness checks. Pause is an explicit maintenance option. A failed configuration blocks automatic start without changing Pause. See [Coordinator supervision](COORDINATOR_GUARD_RO.md).
+[Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
+
+## Version 0.37.24 notes
+
+With coordinator supervision enabled, an unexpected Zigbee2MQTT stop now triggers bounded recovery after the usual readiness checks. Pause is an explicit maintenance option. A failed configuration blocks automatic start without changing Pause. See [Coordinator supervision](docs/COORDINATOR_GUARD_RO.md).
 
 Version 0.37.23's acknowledged Router MQTT Telnet transfer and the diagnostic fixes from 0.37.22 are included.
 
@@ -32,7 +36,7 @@ bounded retry. Disabled/missing agents, explicitly pinned topics and dedicated
 Coordinators remain untouched. Audio, broker credentials, stable button IDs,
 device-registry compatibility and firmware are unchanged. Active WAV receivers
 and explicit UART maintenance defer recovery rather than interrupting them.
-See [MQTT_IP_RECOVERY_RO.md](MQTT_IP_RECOVERY_RO.md) and `TEST_REPORT.json`.
+See [MQTT_IP_RECOVERY_RO.md](docs/MQTT_IP_RECOVERY_RO.md) and [TEST_REPORT.json](docs/archive/TEST_REPORT.json).
 
 The ZIP preserves the supplied repository-root layout, including
 `custom_components/aqara_m1s_zigbee_router`. It is integration source, not M1S
@@ -50,10 +54,10 @@ trigger ownership uses the current domain helper instead of reading deprecated
 Device identifiers, entity unique IDs and the existing IP-to-stable-identity
 migration are unchanged. Audio runtime remains byte-identical to **0.37.18**,
 and the Coordinator/Zigbee2MQTT guard remains unchanged from **0.37.17**.
-See [DEVICE_REGISTRY_COMPAT_RO.md](DEVICE_REGISTRY_COMPAT_RO.md) for API details,
+See [DEVICE_REGISTRY_COMPAT_RO.md](docs/DEVICE_REGISTRY_COMPAT_RO.md) for API details,
 official deprecation references and the separate removal schedules.
 This build has not been installed or restarted on Home Assistant; final local
-test results are identified in `VALIDATION.txt`.
+test results are identified in [VALIDATION.txt](docs/archive/VALIDATION.txt).
 
 ## Retained audio behavior from 0.37.18
 
@@ -68,11 +72,11 @@ uses the current individual hub slider before mute is applied; a slider at 0%
 still means silence. Current media gain is confirmed before resume/rejoin, so
 manual volume and mute changes during the alert remain effective afterward.
 No YAML unmute/remute sequence or persistent mute-state change is required.
-Read [SOUND_MUTE_POLICY_RO.md](SOUND_MUTE_POLICY_RO.md) and
-[NOTIFICATION_VOLUME_RO.md](NOTIFICATION_VOLUME_RO.md) for policy and migration.
+Read [SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md) and
+[NOTIFICATION_VOLUME_RO.md](docs/NOTIFICATION_VOLUME_RO.md) for policy and migration.
 
 The optional Coordinator/Zigbee2MQTT recovery guard is retained from **0.37.17**
-without changes. See [COORDINATOR_GUARD_RO.md](COORDINATOR_GUARD_RO.md).
+without changes. See [COORDINATOR_GUARD_RO.md](docs/COORDINATOR_GUARD_RO.md).
 This TEST build has not been installed on Home Assistant or validated on hardware.
 
 ## Historical releases
@@ -88,7 +92,7 @@ Version `0.37.16 TEST` adds an atomic notification-volume request: media yields,
 the hub confirms ALSA is closed, temporary WAV volume is applied, and normal
 media volume is restored before resume/rejoin. Use `play_sound` with optional
 `volume_percent`, not an early shared `number.set_value`. See
-`NOTIFICATION_VOLUME_RO.md` for the service API.
+[NOTIFICATION_VOLUME_RO.md](docs/NOTIFICATION_VOLUME_RO.md) for the service API.
 The separate Fine Volume Trim entity and offset are removed. Main volume IDs,
 0.01% precision, mute, 35 ms common clock and 105 ms batches are retained.
 
@@ -97,12 +101,12 @@ hub Aplay's implicit triple playback. Idle hubs skip unnecessary receiver
 stops and the fixed handover pause; active or in-flight players retain safe
 preemption. The private audio Telnet channel is reused, with no automatic
 replay of uncertain start commands. Local volume remains confirmed before
-every WAV. See `WAV_FAST_START_RO.md`; the following audio overview is the
+every WAV. See [WAV_FAST_START_RO.md](docs/WAV_FAST_START_RO.md); the following audio overview is the
 retained `0.37.14` base. This build was not deployed or restarted on HA.
 
 Local Home Assistant integration for identical Aqara M1S Gen 1 / JN5189 hubs prepared either as Zigbee Routers or as a Zigbee-on-Host Coordinator. The runtime role is detected from the hub and stored in the Home Assistant config entry; it is never selected from the IP address.
 
-Version `0.37.14 TEST` plays stored WAVs directly on each Router and applies one local ALSA software volume to WAVs, individual media and group receivers. Stored audio no longer passes through Home Assistant or FFmpeg. Radio/media still uses FFmpeg for decoding, but no longer for volume or HA-side gain processing. See `LOCAL_AUDIO_RO.md` for migration, requirements and the remaining live-test checklist.
+Version `0.37.14 TEST` plays stored WAVs directly on each Router and applies one local ALSA software volume to WAVs, individual media and group receivers. Stored audio no longer passes through Home Assistant or FFmpeg. Radio/media still uses FFmpeg for decoding, but no longer for volume or HA-side gain processing. See [LOCAL_AUDIO_RO.md](docs/LOCAL_AUDIO_RO.md) for migration, requirements and the remaining live-test checklist.
 
 The existing 35 ms clock, 105 ms transport batches, PCM history, prefill, buffers, Stop fix and priority policy are retained. Receiver commands now select the local ALSA volume route. This package is a prototype: the full new integration and multiroom acoustic synchronization have not been verified live. It was not installed on Home Assistant by this build. Installation requires a Home Assistant restart.
 
@@ -132,8 +136,8 @@ integration removal or repeat pairing is needed. Integration and automation
 deliverables are strictly separate. This integration package contains no
 automation files, and installing it does not install or update automations.
 Check fresh startup logs for device-registry warnings as described in
-`DEVICE_REGISTRY_COMPAT_RO.md`. Optional sound API checks are described in
-`SOUND_MUTE_POLICY_RO.md`.
+[DEVICE_REGISTRY_COMPAT_RO.md](docs/DEVICE_REGISTRY_COMPAT_RO.md). Optional sound API checks are described in
+[SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md).
 
 Separate WAV calls still use the normal media resume policy between calls;
 this change does not introduce a multi-alert session that holds radio playback
@@ -256,15 +260,15 @@ Sound and media services reject a configured Coordinator before doing any work. 
 `respect_mute` (default `false`). The former changes alert gain only, not the
 shared media slider. The latter honors individual hub mute for that request;
 group mute remains a group-media control. Sound buttons use the default bypass
-policy and current individual hub slider. See `SOUND_MUTE_POLICY_RO.md` for
+policy and current individual hub slider. See [SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md) for
 examples and the zero-volume case.
 
 `delete_sound` requires `confirm: true`, rejects every path below `/data/musics/music-us` and deletes other valid WAV paths without creating a backup. When more than one hub is configured, provide the target `host` for hub-specific sound services.
 
 ## Validation and TEST status
 
-See `VALIDATION.txt` for the current validation status and `TEST_REPORT.json` /
-`TEST_LOG.txt` for the automated run identified there. A test report copied from
+See [VALIDATION.txt](docs/archive/VALIDATION.txt) for the current validation status and [TEST_REPORT.json](docs/archive/TEST_REPORT.json) /
+[TEST_LOG.txt](docs/archive/TEST_LOG.txt) for the automated run identified there. A test report copied from
 an older package is historical until a 0.37.19 run replaces it. No installation,
 HA restart or live audio test has been performed for this build. The new mute
 policy, restoration after manual changes, replacement/cancellation, common-clock
@@ -301,4 +305,4 @@ without errors. The previous 0.37.18 keeps the same sound policy but retains
 the device-registry API warnings fixed here. Keep existing integration entries and Zigbee
 pairings. This package changes no firmware, Zigbee data or original WAV files.
 Router MQTT and Coordinator kit rollbacks remain separate procedures. If also
-changing the optional supervision setup, follow `COORDINATOR_GUARD_RO.md`.
+changing the optional supervision setup, follow [COORDINATOR_GUARD_RO.md](docs/COORDINATOR_GUARD_RO.md).

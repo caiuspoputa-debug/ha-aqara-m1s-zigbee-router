@@ -38,7 +38,7 @@ Cast 0.37.21. Transferul audio și scriptul de recuperare MQTT nu sunt modificat
   and group synchronization. Explicit Stop/source replacement cancels the wait.
 - The user's 0.37.20 warning confirms the destructive rebuffer path executed.
   Its upstream starvation trigger remains unverified; local tests are not an
-  acoustic test on the user's hub. See TEST_REPORT.json for current results.
+  acoustic test on the user's hub. See [TEST_REPORT.json](docs/archive/TEST_REPORT.json) for current results.
 
 ## Historical: 0.37.20 TEST - Router MQTT topic recovery after IP change
 
@@ -56,7 +56,7 @@ Cast 0.37.21. Transferul audio și scriptul de recuperare MQTT nu sunt modificat
   Active WAV receivers and explicit UART maintenance defer recovery.
 - Preserve the complete 0.37.19 device-registry fix and repository-root ZIP
   layout. Source-only TEST release; no live deployment or GitHub publication.
-- Add isolated regressions; exact executed results are in TEST_REPORT.json.
+- Add isolated regressions; exact executed results are in [TEST_REPORT.json](docs/archive/TEST_REPORT.json).
 
 ## Historical: 0.37.19 TEST — device-registry API compatibility
 
@@ -73,7 +73,7 @@ Cast 0.37.21. Transferul audio și scriptul de recuperare MQTT nu sunt modificat
   strictly separate; this archive contains no automation files.
 - Document the Home Assistant 2026.10.2 warning fix and distinct API-removal
   schedules in DEVICE_REGISTRY_COMPAT_RO.md, with official references.
-- TEST only. Final local results are identified in VALIDATION.txt.
+- TEST only. Final local results are identified in [VALIDATION.txt](docs/archive/VALIDATION.txt).
   No Home Assistant installation/restart or live hardware validation.
 
 ## Historical: 0.37.18 TEST — priority sound mute policy
@@ -96,7 +96,7 @@ Cast 0.37.21. Transferul audio și scriptul de recuperare MQTT nu sunt modificat
   does not add a multi-alert session across the delays between repeated WAVs.
 - Preserve the 0.37.17 Coordinator/Zigbee2MQTT guard without changes, together
   with existing group timing, transport, buffering and Stop protections.
-- TEST only. Final automated results are identified in VALIDATION.txt.
+- TEST only. Final automated results are identified in [VALIDATION.txt](docs/archive/VALIDATION.txt).
   No Home Assistant installation/restart, live audio or hardware validation.
 
 ## Historical: 0.37.17 TEST — coordinator recovery guard

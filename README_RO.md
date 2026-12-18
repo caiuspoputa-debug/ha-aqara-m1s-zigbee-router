@@ -1,6 +1,10 @@
-# Aqara M1S Zigbee Coordinator + Router v0.37.24
+# Aqara M1S Zigbee Coordinator + Router
 
-Cu supravegherea activă, oprirea Zigbee2MQTT declanșează recuperarea cu încercări limitate, după verificarea coordonatorului. Pauza rămâne o opțiune explicită de mentenanță. Dacă salvarea configurării eșuează, pornirea este blocată separat, fără să se modifice bifa Pauză. Vezi [Supravegherea coordonatorului](COORDINATOR_GUARD_RO.md).
+[Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
+
+## Note pentru versiunea 0.37.24
+
+Cu supravegherea activă, oprirea Zigbee2MQTT declanșează recuperarea cu încercări limitate, după verificarea coordonatorului. Pauza rămâne o opțiune explicită de mentenanță. Dacă salvarea configurării eșuează, pornirea este blocată separat, fără să se modifice bifa Pauză. Vezi [Supravegherea coordonatorului](docs/COORDINATOR_GUARD_RO.md).
 
 Sunt păstrate transferul Telnet confirmat pentru MQTT Router din 0.37.23 și corecțiile de diagnostic din 0.37.22.
 
@@ -21,7 +25,7 @@ Comportamentul pentru radio si alte surse ramane acelasi.
 
 Se instalează integrarea **0.37.24**, apoi se repornește Home Assistant.
 Add-on-ul media **1.0.30** conține separat corecția selecției manuale a piesei.
-Detalii: [CAST_CONTINUOUS_TAIL_RO.md](CAST_CONTINUOUS_TAIL_RO.md).
+Detalii: [CAST_CONTINUOUS_TAIL_RO.md](docs/CAST_CONTINUOUS_TAIL_RO.md).
 Testele locale nu reprezinta o verificare acustica pe huburile utilizatorului.
 
 ## Istoric 0.37.20 — MQTT Router dupa schimbarea IP-ului
@@ -36,7 +40,7 @@ confirmarea unei publicari noi. Nu reporneste hubul sau Home Assistant.
 Verificarea este idempotenta, ruleaza in fundal si reincearca limitat dupa o
 eroare. Nu modifica brokerul, parola, identitatea stabila a butonului, audio
 sau firmware-ul. Nu activeaza agenti dezactivati si nu atinge coordonatoarele
-dedicate. Detalii si limite: [MQTT_IP_RECOVERY_RO.md](MQTT_IP_RECOVERY_RO.md).
+dedicate. Detalii si limite: [MQTT_IP_RECOVERY_RO.md](docs/MQTT_IP_RECOVERY_RO.md).
 
 Arhiva are aceeasi structura ca versiunea primita: continutul se poate pune in
 radacina repository-ului GitHub; componenta Home Assistant este in
@@ -57,9 +61,9 @@ Identificatorii dispozitivelor, ID-urile unice ale entităților și migrarea
 existentă de la IP la identitatea stabilă sunt păstrate. Codul audio rămâne
 identic octet cu octet cu **0.37.18**, iar supravegherea Coordinator/Zigbee2MQTT
 rămâne neschimbată din **0.37.17**. Detalii, surse oficiale și termenele distincte:
-[DEVICE_REGISTRY_COMPAT_RO.md](DEVICE_REGISTRY_COMPAT_RO.md).
+[DEVICE_REGISTRY_COMPAT_RO.md](docs/DEVICE_REGISTRY_COMPAT_RO.md).
 Acest build nu a fost instalat și nu a repornit Home Assistant; rezultatele
-locale finale sunt identificate în `VALIDATION.txt`.
+locale finale sunt identificate în [VALIDATION.txt](docs/archive/VALIDATION.txt).
 
 ## Comportament audio păstrat din 0.37.18
 
@@ -76,11 +80,11 @@ un slider la 0% înseamnă în continuare liniște. Volumul media curent este
 confirmat înainte de reluare/reintrare în grup. Schimbările manuale de volum și
 mute din timpul alertei rămân valabile după ea. Nu este necesară o secvență YAML
 de unmute/remute și nu se salvează schimbări artificiale de mute.
-Detalii: [SOUND_MUTE_POLICY_RO.md](SOUND_MUTE_POLICY_RO.md) și
-[NOTIFICATION_VOLUME_RO.md](NOTIFICATION_VOLUME_RO.md).
+Detalii: [SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md) și
+[NOTIFICATION_VOLUME_RO.md](docs/NOTIFICATION_VOLUME_RO.md).
 
 Supravegherea opțională Coordinator/Zigbee2MQTT din **0.37.17** este păstrată
-fără modificări; vezi [COORDINATOR_GUARD_RO.md](COORDINATOR_GUARD_RO.md).
+fără modificări; vezi [COORDINATOR_GUARD_RO.md](docs/COORDINATOR_GUARD_RO.md).
 Pachetul TEST nu a fost instalat pe Home Assistant și nu este validat pe hardware.
 
 ## Versiuni istorice
@@ -96,7 +100,7 @@ In `0.37.16 TEST`, cererea soneriei include volumul temporar: muzica cedeaza,
 hubul confirma ALSA inchis, se aplica volumul WAV-ului, iar volumul normal
 revine inainte de reluarea muzicii. Foloseste `play_sound.volume_percent`,
 nu `number.set_value` inainte de sonerie. API-ul serviciului este descris in
-`NOTIFICATION_VOLUME_RO.md`.
+[NOTIFICATION_VOLUME_RO.md](docs/NOTIFICATION_VOLUME_RO.md).
 Reglajul separat Fine Volume Trim este eliminat, inclusiv offsetul vechi.
 ID-urile volumului principal, precizia 0.01%, mute, ceasul comun de 35 ms
 si blocurile de 105 ms raman neschimbate.
@@ -107,12 +111,12 @@ peste opririle inutile si pauza fixa; cele cu player activ sau pornire in
 curs pastreaza predarea sigura. Conexiunea Telnet audio este reutilizata,
 fara repetarea automata a unei comenzi de pornire cu rezultat necunoscut.
 Volumul local ramane confirmat inainte de fiecare WAV. Citeste
-`WAV_FAST_START_RO.md`; descrierea audio de mai jos este baza 0.37.14 pastrata.
+[WAV_FAST_START_RO.md](docs/WAV_FAST_START_RO.md); descrierea audio de mai jos este baza 0.37.14 pastrata.
 Acest build nu a instalat sau repornit HA.
 
 Integrare locală Home Assistant pentru huburi identice Aqara M1S Gen 1 / JN5189 pregătite fie ca Routere Zigbee, fie drept Coordinator Zigbee-on-Host. Rolul activ este detectat din runtime-ul hubului și salvat în intrarea Home Assistant; nu este stabilit niciodată după adresa IP.
 
-Versiunea `0.37.14 TEST` reda WAV-urile direct de pe Router si aplica acelasi volum ALSA local pentru WAV, radio/media individual si receiverele grupului. WAV-ul nu mai trece prin Home Assistant sau FFmpeg. Pentru radio/media, FFmpeg ramane decodorul, nu reglajul de volum. Citeste `LOCAL_AUDIO_RO.md` pentru migrare, cerinte si verificarea live ramasa.
+Versiunea `0.37.14 TEST` reda WAV-urile direct de pe Router si aplica acelasi volum ALSA local pentru WAV, radio/media individual si receiverele grupului. WAV-ul nu mai trece prin Home Assistant sau FFmpeg. Pentru radio/media, FFmpeg ramane decodorul, nu reglajul de volum. Citeste [LOCAL_AUDIO_RO.md](docs/LOCAL_AUDIO_RO.md) pentru migrare, cerinte si verificarea live ramasa.
 
 Ceasul comun de 35 ms, blocurile de 105 ms, istoria PCM, preumplerea, bufferele, corectia Stop si regulile de prioritate sunt pastrate. Comenzile receiverelor selecteaza acum ruta ALSA cu volum local. Pachetul este un prototip: integrarea completa si sincronizarea acustica de grup nu sunt inca verificate live. Acest build nu a instalat nimic pe HA. Dupa instalare este necesara repornirea Home Assistant.
 
@@ -142,8 +146,8 @@ asociate; nu șterge integrarea și nu repeta asocierea. Integrarea și
 automatizările sunt livrate strict separat. Acest pachet de integrare nu conține
 fișiere de automatizare și instalarea lui nu instalează sau actualizează
 automatizări. Verificarea mesajelor noi de registru este descrisă în
-`DEVICE_REGISTRY_COMPAT_RO.md`; verificări audio API opționale:
-`SOUND_MUTE_POLICY_RO.md`.
+[DEVICE_REGISTRY_COMPAT_RO.md](docs/DEVICE_REGISTRY_COMPAT_RO.md); verificări audio API opționale:
+[SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md).
 
 Apelurile WAV separate păstrează regula obișnuită de reluare media între apeluri;
 versiunea nu introduce o sesiune care să țină radioul suspendat și în pauzele
@@ -267,14 +271,14 @@ Serviciile media/WAV refuză un coordonator configurat ca țintă. Serviciile su
 nu sliderul media comun. Al doilea respectă mute individual pentru cererea
 respectivă; mute de grup rămâne control pentru media de grup. Butoanele de sunet
 folosesc politica implicită și sliderul individual curent. Exemplele și cazul
-sliderului la zero sunt în `SOUND_MUTE_POLICY_RO.md`.
+sliderului la zero sunt în [SOUND_MUTE_POLICY_RO.md](docs/SOUND_MUTE_POLICY_RO.md).
 
 `delete_sound` necesită `confirm: true`, refuză orice cale de sub `/data/musics/music-us` și șterge celelalte căi WAV valide fără să creeze backup. Dacă sunt configurate mai multe huburi, indică parametrul `host` pentru serviciile de sunet adresate unui hub anume.
 
 ## Validare și statut TEST
 
-`VALIDATION.txt` indică starea curentă a validării și identifică rularea din
-`TEST_REPORT.json` / `TEST_LOG.txt`. Un raport copiat din pachetul anterior este
+[VALIDATION.txt](docs/archive/VALIDATION.txt) indică starea curentă a validării și identifică rularea din
+[TEST_REPORT.json](docs/archive/TEST_REPORT.json) / [TEST_LOG.txt](docs/archive/TEST_LOG.txt). Un raport copiat din pachetul anterior este
 istoric până la înlocuirea lui cu o rulare 0.37.19. Acest build nu a fost instalat
 pe HA, nu a repornit HA și nu a fost testat audio live. Politica mute nouă,
 restaurarea după modificări manuale, înlocuirea/anularea sunetelor, recuperarea
@@ -315,4 +319,4 @@ această actualizare) și repornește Home Assistant. Verifică versiunea instal
 dar are avertismentele de API ale registrului corectate aici. Păstrează intrările integrării și asocierile
 Zigbee. Pachetul nu schimbă firmware-ul, datele Zigbee sau WAV-urile originale.
 Revenirea kiturilor Router MQTT și Coordinator rămâne separată. Dacă modifici
-și supravegherea opțională, urmează `COORDINATOR_GUARD_RO.md`.
+și supravegherea opțională, urmează [COORDINATOR_GUARD_RO.md](docs/COORDINATOR_GUARD_RO.md).
