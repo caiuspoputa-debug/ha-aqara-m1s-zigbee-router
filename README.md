@@ -2,11 +2,11 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
-## Version 0.37.40 · Temporary RT2 communication loss
+## Version 0.37.41 · Restoring the RT2 buffer after a group outage
 
-Home Assistant keeps a playing receiver connected while its last confirmed audio reserve can cover a temporary communication gap. An older report cannot refill that reserve. The shared clock, start time and RT2.38 executable remain unchanged.
+When every RT2 receiver disconnects while the source continues, Home Assistant uses the original stream clock and PCM history to restore the five-second audio buffer. Returning receivers still follow a healthy peer when available.
 
-[Release and downloads](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.40) · [Diagnostics and rollback (RO)](docs/RT2_RO.md)
+[Release and downloads](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.41) · [Diagnostics and rollback (RO)](docs/RT2_RO.md)
 
 ## Version 0.37.38 · Progressive group buffering
 

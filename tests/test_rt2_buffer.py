@@ -20,7 +20,7 @@ methods = set("""
     _apply_live_pcm_gain _publish_period _pace_frame _prefill_target _prime_initial_cohort
     _fanout_frame _flush_fanout_tail _broadcast_loop _write_member_burst _member_payload
     _member_writer_loop _member_chunk ffmpeg_running ready_members active_members
-    _reconcile_loop _rt2_recovery_ms
+    _reconcile_loop _rt2_recovery_ms _schedule_rt_join
 """.split())
 manager.bases = []
 manager.body = [n for n in manager.body if getattr(n, "name", "") in methods]
@@ -43,6 +43,8 @@ def group(connections=(), radio=True):
                        last_health_probe_monotonic=float("inf"))
                  for i,(l,w) in enumerate(connections)}
     m.rt_enabled = m.desired_playing = True
+    m._rt_epoch_us = None
+    m.rt_rejoins = m.rt_history_rejoins = 0
     m.individual_intent, m.sound_intent = set(), set()
     m._shutting_down = m.rt_finishing = m._source_rebuffering = False
     m._cohort_realigning=False
@@ -181,6 +183,121 @@ class Buffer(unittest.IsolatedAsyncioTestCase):
             link=rt_group.Link(reader,NS(write=lambda _:None))
             self.assertEqual(len(await link.query()),7)
             self.assertEqual(link.buffer_ms,expected)
+
+class HistoryRecovery(unittest.IsolatedAsyncioTestCase):
+    """Recreate loss of all six RT2 sockets without restarting the source."""
+    def setup_group(self, count=6, end=54500, lead=143):
+        self.stamp = 3_000_000_000
+        self.end = end
+        self.epoch = self.stamp - (end-lead)*35000
+        self.sent = [bytearray() for _ in range(count)]
+        async def prepared():
+            return (1200,0,1,0,0,0)
+        def link():
+            l = NS(batch=prepared,goal=None,origin=0)
+            async def arm(goal,offset):
+                l.goal = goal
+            l.arm = arm
+            return l
+        m = group([(link(),object()) for _ in range(count)])
+        for i, member in m.members.items():
+            member.client = NS(host=str(i))
+        m._rt_epoch_us = self.epoch
+        m._transport_batch_origin = 60
+        m._rt_extra_chunks = lead-60
+        m._transport_released_sequence = m._sequence = end
+        m._pcm_history.extend((i,i.to_bytes(4,"little")*1120)
+                              for i in range(max(0,end-171),end))
+        async def burst(member,data,stage):
+            self.assertFalse(m._fanout_lock.locked())
+            self.sent[member.entry_id].extend(data)
+            await asyncio.sleep(0)
+        m._write_member_burst = burst
+        m._start_member_writer = Mock()
+        return m
+
+    async def test_all_lost_parallel_and_staggered(self):
+        for simultaneous in (True,False):
+            m = self.setup_group()
+            with patch.object(rt_group,"now",side_effect=lambda:self.stamp):
+                if simultaneous:
+                    await asyncio.gather(*(rt_group.rejoin(m,a,1) for a in m.members.values()))
+                else:
+                    for a in m.members.values():
+                        await rt_group.rejoin(m,a,1)
+                        self.stamp += 65_000
+            self.assertEqual((m.rt_history_rejoins,m.rt_rejoins),(6,6))
+            self.assertEqual(m._start_member_writer.call_count,6)
+            self.assertEqual((m._rt_extra_chunks,m._transport_batch_origin,m._sequence),(83,60,self.end))
+            for i,a in m.members.items():
+                link = a.rt_link
+                self.assertEqual(link.goal-link.origin*35000,self.epoch)
+                self.assertEqual(a.shared_cursor,self.end)
+                self.assertTrue(115 <= self.end-link.origin <= 143)
+                self.assertEqual(self.sent[i],b"".join(v for j,v in m._pcm_history if j>=link.origin))
+                self.assertEqual((self.end-link.origin)*35000+link.goal-3_000_000_000,5_005_000)
+
+    async def test_partial_fill_then_progressive_growth(self):
+        m = self.setup_group(1,end=87,lead=62)
+        with patch.object(rt_group,"now",return_value=self.stamp):
+            await rt_group.rejoin(m,m.members[0],1)
+        self.assertEqual(len(self.sent[0])//4480,46)
+        self.assertEqual(m._rt_extra_chunks,2)
+        async def pace(t): pass
+        m._pace_frame=pace
+        q=asyncio.Queue()
+        for _ in range(114):q.put_nowait(bytes(4480))
+        for _ in range(800):
+            await m._publish_period(bytes(4480),q,1,allow_fill=True)
+        self.assertEqual((m._rt_extra_chunks,q.qsize()),(83,33))
+
+    async def test_no_fabricated_reference_or_obsolete_audio(self):
+        for fault in ("no_epoch","stop","replace","rebase","finish","hole","short","bad_peer","expired_peer"):
+            m = self.setup_group(2)
+            a,b = m.members.values()
+            if fault=="no_epoch":m._rt_epoch_us=None
+            if fault=="stop":m.desired_playing=False
+            if fault=="finish":m.rt_finishing=True
+            if fault=="hole":m._pcm_history.pop()
+            if fault=="short":m._pcm_history=deque(list(m._pcm_history)[-4:])
+            if fault=="replace":
+                async def replace(*args,**kwargs):m._generation+=1
+                m._write_member_burst=replace
+            if fault=="rebase":
+                async def rebase(*args,**kwargs):m._rt_epoch_us+=7000000
+                m._write_member_burst=rebase
+            if fault in ("bad_peer","expired_peer"):
+                b.ready_for_fanout=True
+                b.rt_link.origin=self.end-143
+                b.rt_link.goal=self.stamp+(250000 if fault=="bad_peer" else 0)
+            with patch.object(rt_group,"now",return_value=self.stamp):
+                with self.assertRaises(ConnectionError,msg=fault):
+                    await rt_group.rejoin(m,a,1)
+            self.assertIsNone(a.rt_link.goal)
+            self.assertEqual(m.rt_history_rejoins,0)
+            m._start_member_writer.assert_not_called()
+
+    async def test_healthy_peer_always_sets_the_clock(self):
+        m = self.setup_group(2)
+        a,b = m.members.values()
+        b.ready_for_fanout=True
+        async def peer():return (1200,0,2,4480,self.epoch+97000,0)
+        b.rt_link.batch=peer
+        with patch.object(rt_group,"now",return_value=self.stamp):
+            await rt_group.rejoin(m,a,1)
+        self.assertEqual(a.rt_link.goal-a.rt_link.origin*35000,self.epoch+97000)
+        self.assertEqual(m.rt_history_rejoins,0)
+        self.assertEqual(len(self.sent[1]),0)
+
+    async def test_rebase_keeps_relative_timeline(self):
+        m = self.setup_group(1)
+        m._playout_epoch_monotonic=50
+        m._rt_epoch_us=52_380_000
+        with patch.dict(globals(),time=NS(monotonic=lambda:60.0),
+                        asyncio=NS(sleep=AsyncMock())):
+            await m._pace_frame(0)
+        self.assertEqual(m._clock_rebase_count,1)
+        self.assertEqual(m._rt_epoch_us-round(m._playout_epoch_monotonic*1e6),2_380_000)
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
     async def report(self, ms=4970, *, state=2, age=1000, delay=4480, now=None):

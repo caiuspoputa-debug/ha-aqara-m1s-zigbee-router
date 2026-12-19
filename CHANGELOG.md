@@ -1,3 +1,10 @@
+# v0.37.41 — Refacerea rezervei RT2 după deconectarea tuturor huburilor
+
+- După pierderea tuturor conexiunilor audio, primul hub revenit folosește ceasul inițial al fluxului și istoricul PCM. În 0.37.40 rezerva putea rămâne la aproximativ o secundă.
+- Cu sursa activă și istoric suficient, bufferul revine la aproximativ cinci secunde. Huburile care revin împreună folosesc același reper. Dacă un receiver redă deja, sincronizarea continuă după ceasul lui.
+- Atributul `rt2_history_rejoins` arată câte reveniri din fluxul curent au folosit reperul păstrat de Home Assistant.
+- Se păstrează executabilul RT2.38, pornirea inițială, controlul de volum, corecția vitezei, protecția la pierderi temporare și funcțiile Zigbee.
+
 # v0.37.40 — Continuitate la pierderi temporare de comunicație RT2
 
 - Integrarea scade timpul scurs din ultima rezervă confirmată pe fiecare hub. O măsurătoare ratată, repetată sau întârziată nu poate prelungi artificial așteptarea.

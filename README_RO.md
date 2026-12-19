@@ -2,11 +2,11 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
-## Versiunea 0.37.40 · Pierderi temporare de comunicație RT2
+## Versiunea 0.37.41 · Refacerea bufferului după deconectarea întregului grup
 
-Home Assistant păstrează hubul în grup cât timp rezerva audio confirmată permite recuperarea. O măsurătoare repetată nu prelungește așteptarea. Ceasul comun, pornirea și executabilul RT2.38 rămân neschimbate.
+Când toate huburile RT2 pierd conexiunea, iar sursa continuă, Home Assistant folosește ceasul inițial al fluxului și istoricul audio pentru a reface rezerva de cinci secunde. Dacă există un hub activ cu ceas valid, acesta rămâne reperul de sincronizare.
 
-[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.40) · [Diagnostic și revenire](docs/RT2_RO.md)
+[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.41) · [Diagnostic și revenire](docs/RT2_RO.md)
 
 ## Versiunea 0.37.38 · Buffer progresiv pentru grup
 

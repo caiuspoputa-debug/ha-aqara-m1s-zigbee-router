@@ -1,4 +1,12 @@
-# Aqara M1S Zigbee 0.37.40 · RT2.38
+# Aqara M1S Zigbee 0.37.41 · RT2.38
+
+## Când se pierd toate conexiunile audio
+
+În 0.37.40, după ce dispărea ultimul receiver, primul care revenea pornea cu aproximativ o secundă de audio, deși contorul grupului indica o umplere completă. În 0.37.41, Home Assistant păstrează ora programată pentru primul bloc al fluxului. Dacă toate conexiunile cad și sursa continuă, folosește acel reper pentru a calcula blocul de la care trebuie reluată redarea. Mai multe huburi care revin în același timp pornesc pe aceeași axă de timp.
+
+Integrarea folosește istoricul comun de șase secunde. Trimite prima tranșă, programează pornirea și completează bufferul cu datele din istoric, apoi continuă cu datele noi. Când fluxul era deja preîncărcat și există suficient audio, ținta este din nou aproximativ cinci secunde. Dacă umplerea inițială era parțială, aceasta continuă progresiv, în limita datelor sursei. Golurile din istoric, o sesiune înlocuită sau oprirea anulează încercarea. Când există un hub activ cu ceas valid, ceilalți se aliniază în continuare la acesta.
+
+O pierdere de date mai lungă decât rezerva poate produce o pauză audibilă. Refacerea rezervei protejează redarea după restabilirea conexiunii.
 
 ## Cum se recuperează o întârziere
 
@@ -8,7 +16,7 @@ Home Assistant păstrează pentru fiecare conexiune o estimare a rezervei confir
 
 La fiecare verificare, dacă mai există timp după marja de 500 ms și întârzierea încape în capacitatea RT2, integrarea păstrează fluxul chiar dacă ultima interogare HA a eșuat. După două expirări TCP de 1,25 secunde se poate aștepta o singură dată în plus pentru aceleași date, cel mult 2,005 secunde și în limita rezervei. Celelalte huburi continuă pe ceasul comun.
 
-Închiderea conexiunii, pierderea istoricului audio necesar sau o eroare ALSA confirmată permit izolarea hubului afectat. Oprirea manuală, excluderea din grup, redarea individuală și sunetele prioritare își păstrează prioritatea. Pornirea, corecția de viteză și dimensiunile bufferelor rămân cele din 0.37.39.
+Închiderea conexiunii, pierderea istoricului audio necesar sau o eroare ALSA confirmată permit izolarea hubului afectat. Oprirea manuală, excluderea din grup, redarea individuală și sunetele prioritare își păstrează prioritatea. Pornirea, corecția de viteză și dimensiunile bufferelor rămân cele din 0.37.40.
 
 ## Redare în grup
 
@@ -30,18 +38,19 @@ Hubul care revine preia istoricul de pe ceasul comun. După primele maximum 65 d
 - `rt2_remaining_ms` estimează rezerva rămasă în momentul actualizării atributelor, înaintea marjei de 500 ms. Valoarea zero poate indica și lipsa unei măsurători valide.
 - `rt2_last_recovery` reține ultima verificare de recuperare pe hub în sesiunea curentă. Include tipul problemei, motivul deciziei, întârzierea, ultima valoare raportată, estimarea și timpul suplimentar permis. `buffered` indică o rezervă utilizabilă. `no_safe_reserve` indică epuizarea timpului permis. `closed`, `history` și `alsa` indică o conexiune închisă, lipsa istoricului sau o problemă la ieșirea audio.
 - `rt2_buffer_deferrals` numără amânările pentru fiecare hub în timpul redării. Un incident poate genera mai multe amânări. Un dicționar gol indică zero amânări.
+- `rt2_history_rejoins` numără huburile reconectate pe baza ceasului păstrat de HA în fluxul curent. Cele care se aliniază ulterior la un hub activ intră numai în contorul general `single_receiver_rejoins`.
 - `rt2_extra_sent_ms` arată avansul suplimentar trimis de HA.
 - `group_offset_ms` arată estimarea decalajului de ceas. O valoare nulă indică lipsa unei comparații valide la acel ciclu. Aceasta este o estimare digitală, fără măsurarea sunetului în cameră.
 
 ## Instalare și revenire
 
-Actualizează din Marketplace sau extrage `M1S-0.37.40-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
+Actualizează din Marketplace sau extrage `M1S-0.37.41-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
 
-Pentru revenire, oprește grupul, restaurează 0.37.39 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
+Pentru revenire, oprește grupul, restaurează 0.37.40 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
 
 ## Verificări și compilare
 
-Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.39 ca argument pentru `verify.py`. Testele rulează local.
+Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.40 ca argument pentru `verify.py`. Testele rulează local.
 
 ```sh
 python -B verify.py

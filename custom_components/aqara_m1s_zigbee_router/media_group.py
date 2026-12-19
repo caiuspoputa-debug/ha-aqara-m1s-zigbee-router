@@ -336,6 +336,8 @@ class AqaraM1SMediaGroupManager:
         self._transport_released_sequence = 0
         self._stream_started_monotonic: float | None = None
         self._playout_epoch_monotonic: float | None = None
+        self._rt_epoch_us: int | None = None
+        self.rt_history_rejoins = 0
         self._clock_rebase_count = 0
         self._last_pcm_monotonic: float | None = None
         self._watchdog_attempts = 0
@@ -749,6 +751,7 @@ class AqaraM1SMediaGroupManager:
             "group_receiver": "rt2" if self.rt_enabled else "legacy",
             "group_receiver_preferred": "rt2" if self.rt_preferred else "legacy",
             "single_receiver_rejoins": self.rt_rejoins,
+            "rt2_history_rejoins": self.rt_history_rejoins,
             "last_single_rejoin": self.rt_last_rejoin,
             "rt_install_errors": {m.client.host:m.rt_install_error for m in self.members.values() if m.rt_install_error},
             "group_receiver_fallback": self.rt_fallback,
@@ -1729,6 +1732,8 @@ class AqaraM1SMediaGroupManager:
         generation = self._generation
         self._stream_intent_generation = self._intent_generation
         self.rt_finishing = False
+        self._rt_epoch_us = None
+        self.rt_history_rejoins = 0
         self._sequence = 0
         self._rt_extra_chunks = 0
         self._pcm_history.clear()
@@ -1806,6 +1811,7 @@ class AqaraM1SMediaGroupManager:
     ) -> None:
         self._source_rebuffering = False
         self._playout_epoch_monotonic = None
+        self._rt_epoch_us = None
         self._generation += 1
         if self.rt_task:
             self.rt_task.cancel()
@@ -1966,6 +1972,8 @@ class AqaraM1SMediaGroupManager:
                 if member.shared_cursor is not None
             ]
             self._playout_epoch_monotonic += lag + PLAYOUT_REBASE_MARGIN_SECONDS
+            if self._rt_epoch_us is not None:
+                self._rt_epoch_us += round((lag + PLAYOUT_REBASE_MARGIN_SECONDS) * 1_000_000)
             self._clock_rebase_count += 1
             deadline = self._playout_epoch_monotonic + (sequence * CHUNK_SECONDS)
             _LOGGER.warning(
@@ -2662,7 +2670,12 @@ class AqaraM1SMediaGroupManager:
             try:
                 if len(links) != len(successful):
                     raise ConnectionError("RT missing during prefill")
-                await rt_group.start(links)
+                goal = await rt_group.start(links)
+                if generation != self._generation or not self.desired_playing:
+                    return
+                # Block zero in HA monotonic time survives the loss of every
+                # receiver. Keep the existing transport counter and pacing.
+                self._rt_epoch_us = goal
             except Exception:
                 self._last_failure = "rt2_arm_failed"
                 raise

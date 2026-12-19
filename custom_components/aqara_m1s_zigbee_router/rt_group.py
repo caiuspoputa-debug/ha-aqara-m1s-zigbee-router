@@ -207,6 +207,7 @@ async def start(links):
         raise ConnectionError("RT receiver is not ready")
     goal=now()+300000
     await asyncio.gather(*(l.arm(goal,r[1]) for l,r in zip(links,readings)))
+    return goal
 
 def _running_clocks(samples, max_rtt):
     """Keep only reliable, mutually plausible references for sync and join."""
@@ -231,8 +232,10 @@ async def rejoin(manager,member,generation):
     link=member.rt_link
     writer=member.writer
     stream=manager._generation
+    history_epoch = None
     def valid():
         return (manager._generation==stream and manager.desired_playing
+                and (history_epoch is None or manager._rt_epoch_us == history_epoch)
                 and member.generation==generation and member.writer is writer
                 and member.rt_link is link and manager._eligible(member)
                 and not member.detaching and not manager.rt_finishing)
@@ -241,26 +244,37 @@ async def rejoin(manager,member,generation):
     local=samples[0]
     if not valid() or not isinstance(local,tuple) or local[2]!=1 or local[0]>12000:
         raise ConnectionError("RT2 join clock unavailable")
-    current = [m.rt_link for m in manager.ready_members if m is not member and m.rt_link]
-    peers = ((l, r) for l, r in zip(others, samples[1:]) if l in current)
-    epochs = [r[4] - r[5] for _, r in _running_clocks(peers, 10000)]
-    if (others or current) and not epochs:
-        raise ConnectionError("RT2 no reliable running reference")
     async with manager._fanout_lock:
         if not valid():
             raise ConnectionError("RT2 obsolete join")
+        current = [m.rt_link for m in manager.ready_members if m is not member and m.rt_link]
+        peers = ((l, r) for l, r in zip(others, samples[1:]) if l in current)
+        epochs = [r[4] - r[5] for _, r in _running_clocks(peers, 10000)]
         end=manager._transport_released_sequence
         history=manager._pcm_history
         if not history or end<=history[0][0]:
             raise ConnectionError("RT2 insufficient history")
-        epoch=statistics.median(epochs) if epochs else now()+500000-(end-16)*35000
-        start=max(history[0][0],int((now()+550000-epoch)//35000)+1,end-BUFFER_CHUNKS)
+        stamp = now()
+        if epochs:
+            epoch = statistics.median(epochs)
+        else:
+            # No running receiver left. Restore the original common timeline
+            # from HA's rolling PCM history. Concurrent arrivals use the same
+            # epoch, even if a sibling has been armed but hasn't started yet.
+            history_epoch = epoch = manager._rt_epoch_us
+            if epoch is None or any(
+                peer.goal is None or peer.goal <= stamp
+                or peer.goal - peer.origin * PERIOD_US != epoch
+                for peer in current
+            ):
+                raise ConnectionError("RT2 no reliable running reference")
+        start=max(history[0][0],int((stamp+550000-epoch)//PERIOD_US)+1,end-BUFFER_CHUNKS)
         if end-start<5:
             raise ConnectionError("RT2 join window too short")
         data=b''.join(chunk for seq,chunk in history if start<=seq<end)
         if len(data)!=(end-start)*4480:
             raise ConnectionError("RT2 history discontinuity")
-    goal=round(epoch+start*35000)
+    goal=round(epoch+start*PERIOD_US)
     # Arm after at most the original 65 blocks. Send the remaining history
     # only to the joining socket, without extending the shared start barrier.
     prefix = 65 * 4480
@@ -274,9 +288,11 @@ async def rejoin(manager,member,generation):
             raise ConnectionError("RT2 superseded during catch-up")
         await manager._write_member_burst(member,data[pos:pos+12*4480],stage="single_catchup")
     async with manager._fanout_lock:
-        if not valid():
+        if not valid() or not manager._pcm_history or end < manager._pcm_history[0][0]:
             raise ConnectionError("RT2 superseded")
         member.shared_cursor=end
+        if not epochs:
+            manager.rt_history_rejoins += 1
         member.ready_for_fanout=True
         member.state="playing_group"
         member.join_at_sequence=None
