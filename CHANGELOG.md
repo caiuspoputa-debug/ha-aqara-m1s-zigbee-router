@@ -1,3 +1,11 @@
+# v0.37.38 — RT2 cu buffer progresiv
+
+- Mărește capacitatea pe hub de la 96 la 143 de blocuri PCM. Păstrează pragurile inițiale și sincronizarea din 0.37.37.
+- Trimite în avans numai audio disponibil. La întreruperi scurte folosește mai întâi avansul acumulat.
+- Afișează rezerva măsurată pe hub în `rt2_buffer_ms` și avansul de transport în `rt2_extra_sent_ms`.
+- Extinde istoricul pentru revenirea individuală și așteaptă golirea la finalul natural înainte de relansarea sursei.
+- Instalează receiverul separat, păstrând binarul precedent. Vezi [ghidul RT2](docs/RT2_RO.md).
+
 # v0.37.24 — Recuperare Zigbee2MQTT cu pauză explicită
 
 - Păstrează bifa Pauză numai ca opțiune a utilizatorului. Dacă suplimentul se oprește, supravegherea publică `offline` și reia verificările înainte de pornire.

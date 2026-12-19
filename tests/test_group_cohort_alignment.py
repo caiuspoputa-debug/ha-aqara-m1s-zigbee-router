@@ -42,7 +42,12 @@ for node in tree.body:
         nodes.append(node)
 module = types.ModuleType("m1s_cohort_manager_test")
 sys.modules[module.__name__] = module
+rt_package = types.ModuleType("m1s_cohort_rt")
+rt_package.__path__ = [str(ROOT)]
+sys.modules[rt_package.__name__] = rt_package
+from m1s_cohort_rt import rt_group, rt_install
 module.__dict__.update({
+    "rt_group": rt_group, "rt_install": rt_install, "Store": Mock(),
     "MediaType": types.SimpleNamespace(MUSIC="music"),
     "DOMAIN": "aqara_m1s_zigbee_router",
     "DATA_RADIO_PLAYERS": "radio_players",
@@ -156,6 +161,8 @@ class ManagerAlignmentTests(unittest.IsolatedAsyncioTestCase):
         self.clock_patch.start()
         self.hass = FakeHass()
         self.manager = module.AqaraM1SMediaGroupManager(self.hass)
+        # These tests cover the original common re-prime mode. RT2 uses solo joins.
+        self.manager.rt_enabled = self.manager.rt_preferred = False
         self.manager._signal_update = Mock()
         self.manager._suspend_individual_for_group = AsyncMock()
         self.manager.desired_playing = True

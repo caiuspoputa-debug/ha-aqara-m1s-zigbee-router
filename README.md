@@ -2,6 +2,12 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## Version 0.37.38 · Progressive group buffering
+
+RT2.38 holds up to 5.005 seconds of PCM per hub. The group starts with the existing prefill and shared clock. When a source supplies audio ahead of playback, Home Assistant gradually sends extra blocks. Live streams may provide less. Check `rt2_buffer_ms` on the group to see each receiver's measured reserve.
+
+[Release and downloads](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.38) · [Installation, diagnostics and rollback (RO)](docs/RT2_RO.md)
+
 ## Version 0.37.24 notes
 
 With coordinator supervision enabled, an unexpected Zigbee2MQTT stop now triggers bounded recovery after the usual readiness checks. Pause is an explicit maintenance option. A failed configuration blocks automatic start without changing Pause. See [Coordinator supervision](docs/COORDINATOR_GUARD_RO.md).

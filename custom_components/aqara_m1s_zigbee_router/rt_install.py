@@ -9,7 +9,8 @@ import secrets
 from .local_audio import ASSET_ROOT, REMOTE_ROOT, STORAGE_RESERVE_BYTES
 
 _LOG = logging.getLogger(__name__)
-BIN = REMOTE_ROOT + "/group_rt2"
+# Stage independently, including while a previous HA release is playing.
+BIN = REMOTE_ROOT + "/group_rt2_5s"
 
 def address(value):
     ip = IPv4Address(value)

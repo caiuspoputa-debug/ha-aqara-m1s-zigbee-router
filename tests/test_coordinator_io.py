@@ -385,19 +385,20 @@ class CoordinatorMQTTTests(unittest.IsolatedAsyncioTestCase):
     async def test_router_rejoin_pauses_and_resumes_persistent_uart_owner(self):
         client = client_module.AqaraM1SClient("192.168.0.221")
         client.mqtt_io_confirmed = True
-        uart = Mock()
-        uart.recv.side_effect = [socket.timeout(), client_module.UART_RESPONSE_REJOIN]
-        client._connect_uart_locked = Mock(return_value=uart)
+        client.coordinator_runtime_status = Mock(return_value={"role": "router"})
+        client._run_command_locked = Mock(return_value="M1S:WRITTEN\n")
         client._close_uart_locked = Mock()
         client.run_command = Mock(
-            side_effect=["__M1S_ROUTER_MQTT_PAUSED__", "ROUTER_MQTT_IO_UART_RESUMED"]
+            side_effect=["M1S:PAUSED\n", "M1S:RUNNING\n"]
         )
 
         client.rejoin_zigbee_network()
 
         self.assertIn("uart-pause", client.run_command.call_args_list[0].args[0])
         self.assertIn("uart-resume", client.run_command.call_args_list[1].args[0])
-        uart.sendall.assert_called_once_with(client_module.UART_REQUEST_REJOIN)
+        client._run_command_locked.assert_called_once()
+        frame = "".join(f"\\{b:03o}" for b in client_module.UART_REQUEST_REJOIN)
+        self.assertIn(f"printf '{frame}' > /dev/ttyS1", client._run_command_locked.call_args.args[0])
 
     async def test_uart_guard_allows_only_explicit_maintenance_window(self):
         self.assertIn(client_module.ROUTER_MQTT_UART_MAINTENANCE, client_module.UART_START_COMMAND)

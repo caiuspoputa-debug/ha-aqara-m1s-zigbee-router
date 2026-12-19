@@ -85,7 +85,9 @@ GROUP_SOURCE_STALL_TIMEOUT = 5.0
 # there are no independent HA-side PCM queues that can drift apart.  A member
 # that falls behind the shared history window is isolated without moving the
 # common group position.
-SHARED_FANOUT_SECONDS = GROUP_JITTER_BUFFER_SECONDS
+SHARED_FANOUT_SECONDS = 6.0  # released history for late joins, never a startup threshold
+RT_FILL_EVERY = 8  # at most one extra 35 ms block per 280 ms
+RT_SOURCE_RESERVE = round(1.0 / CHUNK_SECONDS)
 GROUP_HARD_SYNC_LOSS_SECONDS = 1.0
 SYNC_LEAD_SECONDS = GROUP_REMOTE_PREFILL_SECONDS
 SYNC_LEAD_CHUNKS = GROUP_REMOTE_PREFILL_CHUNKS
@@ -327,6 +329,7 @@ class AqaraM1SMediaGroupManager:
         self._stream_intent_generation = 0
         self._last_superseded_intent_generation: int | None = None
         self._sequence = 0
+        self._rt_extra_chunks = 0
         self._transport_batch_origin = 0
         self._transport_released_sequence = 0
         self._stream_started_monotonic: float | None = None
@@ -348,7 +351,7 @@ class AqaraM1SMediaGroupManager:
         self._fanout_lock = asyncio.Lock()
         self._fanout_condition = asyncio.Condition(self._fanout_lock)
         self._pcm_history: deque[tuple[int, bytes]] = deque(
-            maxlen=GROUP_JITTER_BUFFER_CHUNKS
+            maxlen=round(SHARED_FANOUT_SECONDS / CHUNK_SECONDS)
         )
         self._rebuffer_events = 0
         self._silence_fill_events = 0
@@ -714,7 +717,14 @@ class AqaraM1SMediaGroupManager:
 
     @property
     def ffmpeg_running(self) -> bool:
-        return self.ffmpeg is not None and self.ffmpeg.returncode is None
+        # A finite producer can exit while the HA queue and RT2 still own PCM.
+        # Don't let the reconciler launch another source over the audible tail.
+        return self.ffmpeg is not None and (
+            self.ffmpeg.returncode is None or (
+                self.rt_enabled and self.broadcast_task is not None
+                and not self.broadcast_task.done()
+            )
+        )
 
     def group_state(self) -> MediaPlayerState:
         if not self.desired_playing:
@@ -731,7 +741,7 @@ class AqaraM1SMediaGroupManager:
             by_state.setdefault(member.state, []).append(member.diagnostic_name)
         timestamp = None
         if self._stream_started_monotonic is not None:
-            timestamp = round(self._sequence * CHUNK_SECONDS, 3)
+            timestamp = round((self._sequence - self._rt_extra_chunks) * CHUNK_SECONDS, 3)
         return {
             "transport": "clocked_shared_pcm_timeline",
             "group_receiver": "rt2" if self.rt_enabled else "legacy",
@@ -741,6 +751,13 @@ class AqaraM1SMediaGroupManager:
             "rt_install_errors": {m.client.host:m.rt_install_error for m in self.members.values() if m.rt_install_error},
             "group_receiver_fallback": self.rt_fallback,
             "group_offset_ms": {m.client.host: m.rt_link.delta for m in self.ready_members if m.rt_link},
+            "rt2_buffer_capacity_ms": rt_group.BUFFER_MS if self.rt_enabled else None,
+            "rt2_buffer_ms": {
+                m.client.host: (m.rt_link.buffer_ms
+                                if rt_group.now() - m.rt_link.buffer_at < 12_000_000 else None)
+                for m in self.ready_members if m.rt_link
+            },
+            "rt2_extra_sent_ms": self._rt_extra_chunks * GROUP_TRANSPORT_PERIOD_MS,
             "architecture": "google_home_style_coordinator_independent_receivers",
             "stream_sequence": self._sequence,
             "tcp_batch_periods": GROUP_TRANSPORT_BATCH_CHUNKS,
@@ -1367,6 +1384,7 @@ class AqaraM1SMediaGroupManager:
         )
 
         self._sequence = 0
+        self._rt_extra_chunks = 0
         self._pcm_history.clear()
         self._transport_batch_origin = 0
         self._transport_released_sequence = 0
@@ -1698,6 +1716,7 @@ class AqaraM1SMediaGroupManager:
         self._stream_intent_generation = self._intent_generation
         self.rt_finishing = False
         self._sequence = 0
+        self._rt_extra_chunks = 0
         self._pcm_history.clear()
         self._transport_batch_origin = 0
         self._transport_released_sequence = 0
@@ -2657,7 +2676,7 @@ class AqaraM1SMediaGroupManager:
                 await asyncio.wait_for(asyncio.gather(*(
                     m.rt_link.drain(m.writer) for m in self.ready_members
                     if m.rt_link and m.writer
-                ), return_exceptions=True), 4.0)
+                ), return_exceptions=True), rt_group.BUFFER_MS / 1000 + 2.0)
         except asyncio.TimeoutError:
             pass
 
@@ -2858,6 +2877,30 @@ class AqaraM1SMediaGroupManager:
             return chunk
         return self._adaptive_resample_member_chunk(member, chunk)
 
+    async def _publish_period(
+        self, chunk: bytes, source_queue: asyncio.Queue[bytes],
+        generation: int, *, allow_fill: bool
+    ) -> None:
+        """Pace actual playout once. Look ahead only in the common transport."""
+        tick = self._sequence - self._rt_extra_chunks
+        await self._pace_frame(tick)
+        if generation != self._generation or not self.desired_playing or self._shutting_down:
+            return
+        await self._fanout_frame(chunk, self._sequence)
+        self._sequence += 1
+        elapsed = tick + 1 - self._transport_batch_origin
+        if (allow_fill and self.rt_enabled and not self.rt_finishing
+                and elapsed >= 2 * RT_FILL_EVERY and elapsed % RT_FILL_EVERY == 0
+                and self._transport_batch_origin + self._rt_extra_chunks < rt_group.BUFFER_CHUNKS
+                and source_queue.qsize() > RT_SOURCE_RESERVE
+                and generation == self._generation and self.desired_playing
+                and not self._shutting_down):
+            extra = self._apply_live_pcm_gain(source_queue.get_nowait())
+            await self._fanout_frame(extra, self._sequence)
+            self._sequence += 1
+            self._rt_extra_chunks += 1
+        self._last_pcm_monotonic = time.monotonic()
+
     async def _broadcast_loop(
         self, process: asyncio.subprocess.Process, generation: int
     ) -> None:
@@ -2985,6 +3028,14 @@ class AqaraM1SMediaGroupManager:
                     await self._flush_fanout_tail(generation)
                     break
 
+                # Spend accumulated lookahead before falling back to the
+                # existing rebuffer policy. Never insert PCM to grow a buffer.
+                if self._rt_extra_chunks and source_queue.empty() and not rebuffering:
+                    await self._pace_frame(self._sequence - self._rt_extra_chunks)
+                    if generation == self._generation:
+                        self._rt_extra_chunks -= 1
+                    continue
+
                 now = time.monotonic()
                 if (
                     not rebuffering
@@ -3045,11 +3096,10 @@ class AqaraM1SMediaGroupManager:
                     if raw_chunk is None
                     else self._apply_live_pcm_gain(raw_chunk)
                 )
-                sequence = self._sequence
-                await self._pace_frame(sequence)
-                await self._fanout_frame(chunk, sequence)
-                self._sequence += 1
-                self._last_pcm_monotonic = time.monotonic()
+                await self._publish_period(
+                    chunk, source_queue, generation,
+                    allow_fill=raw_chunk is not None and not producer_done.is_set(),
+                )
 
         except asyncio.CancelledError:
             raise

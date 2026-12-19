@@ -7,10 +7,12 @@ import time
 from .rt_servo import Servo
 
 _LOG = logging.getLogger(__name__)
-from .rt_install import BIN, address
+from .rt_install import BIN, REMOTE_ROOT, address
 
 CONTROL_TIMEOUT = 1.0
 PERIOD_US = 35_000
+BUFFER_CHUNKS = 143
+BUFFER_MS = BUFFER_CHUNKS * PERIOD_US // 1000
 # A single network delay must not change the rate of the entire group.
 # Allow ordinary drift and up to four full ALSA periods of disagreement.
 MAX_PHASE_SPREAD_US = 4 * PERIOD_US
@@ -18,7 +20,7 @@ MAX_PHASE_SPREAD_US = 4 * PERIOD_US
 PID = "/tmp/m1s_group_rt1.pid"
 STOP = (
     f'if [ -f {PID} ]; then p=$(cat {PID}); '
-    f'case "$(readlink /proc/$p/exe)" in {BIN}|{BIN[:-1]}1) kill "$p" 2>/dev/null ;; esac; '
+    f'case "$(readlink /proc/$p/exe)" in {BIN}|{REMOTE_ROOT}/group_rt2|{REMOTE_ROOT}/group_rt1) kill "$p" 2>/dev/null ;; esac; '
     f'rm -f {PID}; fi; '
 )
 
@@ -44,6 +46,8 @@ class Link:
         self.origin=0
         self.servo=Servo()
         self.delta=None
+        self.buffer_ms=None
+        self.buffer_at=0
 
     @classmethod
     async def connect(cls,host):
@@ -80,7 +84,11 @@ class Link:
             self._reply_due = True
             line = await self._read_reply()
             b = now()
-            t, state, n, d, at, first, shift, rate, u = map(int, line.split())
+            t, state, n, d, at, first, shift, rate, u, *extra = map(int, line.split())
+            if len(extra)>1 or (extra and not 0 <= extra[0] <= BUFFER_CHUNKS*1120):
+                raise ConnectionError("RT2 invalid buffer report")
+            self.buffer_ms = round(extra[0]/32) if state == 2 and extra else None
+            self.buffer_at = b
             rtt = b - a - (u - t)
             # A status response can still be useful for ready()/drain() even
             # when its timing is unsuitable for the servo.
@@ -183,18 +191,25 @@ async def rejoin(manager,member,generation):
         if not history or end<=history[0][0]:
             raise ConnectionError("RT2 insufficient history")
         epoch=statistics.median(epochs) if epochs else now()+500000-(end-16)*35000
-        start=max(history[0][0],int((now()+550000-epoch)//35000)+1,end-65)
+        start=max(history[0][0],int((now()+550000-epoch)//35000)+1,end-BUFFER_CHUNKS)
         if end-start<5:
             raise ConnectionError("RT2 join window too short")
         data=b''.join(chunk for seq,chunk in history if start<=seq<end)
         if len(data)!=(end-start)*4480:
             raise ConnectionError("RT2 history discontinuity")
     goal=round(epoch+start*35000)
-    await manager._write_member_burst(member,data,stage="single_rejoin")
+    # Arm after at most the original 65 blocks. Send the remaining history
+    # only to the joining socket, without extending the shared start barrier.
+    prefix = 65 * 4480
+    await manager._write_member_burst(member,data[:prefix],stage="single_rejoin")
     if not valid() or now()+50000>=goal:
         raise ConnectionError("RT2 missed local deadline")
     link.origin=start
     await link.arm(goal,local[1])
+    for pos in range(prefix, len(data), 12 * 4480):
+        if not valid():
+            raise ConnectionError("RT2 superseded during catch-up")
+        await manager._write_member_burst(member,data[pos:pos+12*4480],stage="single_catchup")
     async with manager._fanout_lock:
         if not valid():
             raise ConnectionError("RT2 superseded")

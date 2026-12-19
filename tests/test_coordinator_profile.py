@@ -358,7 +358,9 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         client.coordinator_runtime_status.return_value = {"role": role, "mqtt_io_enabled": "1"}
         if offline:
             client.coordinator_runtime_status.side_effect = OSError("offline")
-        coord = types.SimpleNamespace(last_update_success=False, async_refresh=AsyncMock(), async_start_watchdog=Mock(), async_shutdown=AsyncMock())
+        item.async_on_unload = Mock()
+        coord = types.SimpleNamespace(last_update_success=False, async_refresh=AsyncMock(), async_start_watchdog=Mock(),
+                                      async_shutdown=AsyncMock(), async_add_listener=Mock())
         handlers = {}
         hass = types.SimpleNamespace(data={}, async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)),
                                      config_entries=types.SimpleNamespace(async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True)),
@@ -385,7 +387,9 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
                 "number.old_fine_trim" if uid == f"{item.entry_id}_radio_fine_trim" else None)
         er.async_get.return_value = entities
         er.async_entries_for_config_entry.return_value = [registry_entity("radio"), registry_entity("wifi_ip")]
-        group = types.SimpleNamespace(register_member=Mock(), members={}, unregister_member=AsyncMock(), async_shutdown=AsyncMock())
+        group = types.SimpleNamespace(register_member=Mock(), members={}, unregister_member=AsyncMock(), async_shutdown=AsyncMock(),
+                                      rt_store=types.SimpleNamespace(async_load=AsyncMock(return_value={})))
+        group.register_member.side_effect = lambda key, *_: group.members.update({key: types.SimpleNamespace(rt_peer=None)})
         mqtt = types.SimpleNamespace(async_start=AsyncMock(), async_stop=AsyncMock())
         radio = Mock()
         sound = types.SimpleNamespace(client=client, async_play=AsyncMock(),

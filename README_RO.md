@@ -2,6 +2,12 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## Versiunea 0.37.38 · Buffer progresiv pentru grup
+
+RT2.38 stochează până la 5,005 secunde de audio pe fiecare hub. Grupul păstrează pragurile de pornire și ceasul comun. Home Assistant trimite treptat blocuri suplimentare, în funcție de avansul oferit de sursă. La radio live, rezerva poate fi mai mică. Atributul `rt2_buffer_ms` arată rezerva măsurată pe fiecare hub.
+
+[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.38) · [Instalare, diagnostic și revenire](docs/RT2_RO.md)
+
 ## Note pentru versiunea 0.37.24
 
 Cu supravegherea activă, oprirea Zigbee2MQTT declanșează recuperarea cu încercări limitate, după verificarea coordonatorului. Pauza rămâne o opțiune explicită de mentenanță. Dacă salvarea configurării eșuează, pornirea este blocată separat, fără să se modifice bifa Pauză. Vezi [Supravegherea coordonatorului](docs/COORDINATOR_GUARD_RO.md).
