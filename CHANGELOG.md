@@ -1,3 +1,10 @@
+# v0.37.39 — Verificarea rezervei RT2 înainte de deconectare
+
+- Când trimiterea întârzie cu cel puțin o secundă, HA verifică dacă hubul are suficient audio până la următoarea verificare. Rezerva estimată ține cont de vârsta măsurătorii și de o marjă de 500 ms.
+- După două expirări TCP consecutive, HA poate aștepta suplimentar o singură dată pentru aceleași date. Verificarea este independentă pentru fiecare hub.
+- Atributul `rt2_buffer_deferrals` numără amânările. O eroare confirmată declanșează în continuare recuperarea individuală.
+- Se păstrează receiverul RT2.38, parametrii de pornire, sincronizarea și dimensiunile bufferelor.
+
 # v0.37.38 — RT2 cu buffer progresiv
 
 - Mărește capacitatea pe hub de la 96 la 143 de blocuri PCM. Păstrează pragurile inițiale și sincronizarea din 0.37.37.

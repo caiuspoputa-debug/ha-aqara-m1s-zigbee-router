@@ -4,7 +4,7 @@ import ast, asyncio, logging, pathlib, sys, time, types, unittest
 from collections import deque
 from contextlib import suppress
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 root = pathlib.Path(__file__).resolve().parents[1] / "custom_components/aqara_m1s_zigbee_router"
 pkg = types.ModuleType("m1s_rt2_test")
@@ -12,6 +12,7 @@ pkg.__path__ = [str(root)]
 sys.modules["m1s_rt2_test"] = pkg
 from m1s_rt2_test import rt_group
 from m1s_rt2_test.audio_batch import next_batch_boundary
+from m1s_rt2_test.group_sync import decide_group_sync_recovery
 _LOGGER = logging.getLogger("test")
 source = ast.parse((root / "media_group.py").read_bytes())
 manager = next(n for n in source.body if getattr(n, "name", "") == "AqaraM1SMediaGroupManager")
@@ -19,6 +20,7 @@ methods = set("""
     _apply_live_pcm_gain _publish_period _pace_frame _prefill_target _prime_initial_cohort
     _fanout_frame _flush_fanout_tail _broadcast_loop _write_member_burst _member_payload
     _member_writer_loop _member_chunk ffmpeg_running ready_members active_members
+    _reconcile_loop _rt2_recovery_ms
 """.split())
 manager.bases = []
 manager.body = [n for n in manager.body if getattr(n, "name", "") in methods]
@@ -35,10 +37,18 @@ def group(connections=(), radio=True):
     m = AqaraM1SMediaGroupManager()
     m.members = {i:NS(writer=w, rt_link=l, entry_id=i, generation=1, ready_for_fanout=False,
                        diagnostic_name=str(i), detaching=False, lag_peak_chunks=0,
-                       lag_since_monotonic=None, prepare_task=None, consecutive_drain_timeouts=0)
+                       lag_since_monotonic=None, prepare_task=None, consecutive_drain_timeouts=0,
+                       rt_buffer_deferrals=0, stale_health_samples=0, aligned_since_monotonic=None,
+                       was_online=True, receiver_health_task=None, prepare_failures=0,
+                       last_health_probe_monotonic=float("inf"))
                  for i,(l,w) in enumerate(connections)}
     m.rt_enabled = m.desired_playing = True
     m._shutting_down = m.rt_finishing = m._source_rebuffering = False
+    m._cohort_realigning=False
+    m._member_online=lambda member: True
+    m.ffmpeg=NS(returncode=None)
+    m.reconcile_task=None
+    m._update_adaptive_sync_rates=lambda:None
     m._intent_generation = m._generation = 1
     m.media_id = RADIO_BROWSER_MEDIA_PREFIX+"test" if radio else "file"
     m._rt_extra_chunks = m._sequence = m._transport_released_sequence = m._transport_batch_origin = 0
@@ -170,6 +180,115 @@ class Buffer(unittest.IsolatedAsyncioTestCase):
             link=rt_group.Link(reader,NS(write=lambda _:None))
             self.assertEqual(len(await link.query()),7)
             self.assertEqual(link.buffer_ms,expected)
+
+class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def report(self, ms=4970, *, state=2, age=1000, delay=4480, now=None):
+        reader=asyncio.StreamReader()
+        writer=NS(write=Mock(),is_closing=lambda:False, close=Mock())
+        link=rt_group.Link(reader,writer)
+        suffix=f" {ms*32}" if ms is not None else ""
+        reader.feed_data(f"900000 {state} 150 {delay} {900000-age} 10 0 0 900000{suffix}\n".encode())
+        if now is None:
+            await link.query()
+        else:
+            with patch.object(rt_group,'now',side_effect=[now,now+70000]):
+                await link.query()
+        return link
+
+    def setup_members(self, links, lags):
+        m=group([(l,NS(is_closing=lambda:False,write=Mock(),drain=AsyncMock())) for l in links])
+        m._pcm_history.extend((i,bytes([i])) for i in range(150))
+        m._transport_released_sequence=150
+        for member,lag in zip(m.members.values(),lags):
+            member.ready_for_fanout=True
+            member.shared_cursor=150-lag//35
+        m._schedule_isolate_member=Mock()
+        return m
+
+    async def check_once(self,m):
+        m._signal_update=lambda:setattr(m,"_shutting_down",True)
+        with patch.dict(globals(),RECONCILE_SECONDS=1.0,
+                        asyncio=NS(sleep=AsyncMock(),current_task=asyncio.current_task)):
+            await m._reconcile_loop()
+
+    async def test_real_incident_and_individual_budget(self):
+        for low in (None,1):
+            links=[await self.report(450 if i==low else 4940) for i in range(6)]
+            m=self.setup_members(links,[1155,1680,1575,0,1470,0])
+            before=[v.shared_cursor for v in m.members.values()]
+            await self.check_once(m)
+            self.assertEqual(before,[v.shared_cursor for v in m.members.values()])
+            if low is None:
+                m._schedule_isolate_member.assert_not_called()
+                self.assertEqual([v.rt_buffer_deferrals for v in m.members.values()],[1,1,1,0,1,0])
+            else:
+                m._schedule_isolate_member.assert_called_once()
+                self.assertIs(m._schedule_isolate_member.call_args.args[0],m.members[low])
+
+    async def test_bounded_age_and_round_trip(self):
+        link=await self.report(4970,age=20000,now=1000000)
+        with patch.object(rt_group,"now",return_value=1070000):
+            self.assertEqual(link.recovery_ms(1680),2825)
+            self.assertEqual(link.recovery_ms(0),4380)
+            self.assertEqual(link.recovery_ms(4550),0)
+        with patch.object(rt_group,"now",return_value=4000000):
+            self.assertEqual(link.recovery_ms(1680),1450)
+        with patch.object(rt_group,"now",return_value=5100000):
+            self.assertEqual(link.recovery_ms(1155),0)
+
+    async def test_missing_stale_closed_and_unhealthy(self):
+        for kwargs in (dict(ms=None),dict(ms=0),dict(state=3),dict(age=110000),dict(delay=0)):
+            link=await self.report(**kwargs)
+            self.assertEqual(link.recovery_ms(1400),0)
+        for scenario in ("stale","history","legacy","closed","control","expired"):
+            link=await self.report()
+            m=self.setup_members([link],[1470])
+            a=m.members[0]
+            if scenario=="stale":a.stale_health_samples=1
+            if scenario=="history":a.shared_cursor=-1
+            if scenario=="legacy":m.rt_enabled=False
+            if scenario=="closed":a.writer.is_closing=lambda:True
+            if scenario=="control":link.reader.feed_eof()
+            if scenario=="expired":link._played_at-=4100000
+            await self.check_once(m)
+            m._schedule_isolate_member.assert_called_once()
+            self.assertEqual(a.rt_buffer_deferrals,0)
+
+    async def test_tcp_retry_exactly_once_and_never_resend(self):
+        for failure,ms,count,isolated in ((None,4970,3,False),(TimeoutError,4970,3,True),
+                                           (None,120,2,True),(ConnectionError,4970,3,True)):
+            link=await self.report(ms)
+            m=self.setup_members([link],[210])
+            a=m.members[0]
+            a.writer.drain.side_effect=[TimeoutError,TimeoutError,failure]
+            task=asyncio.create_task(m._member_writer_loop(a,1))
+            for _ in range(40):
+                await asyncio.sleep(0)
+                if task.done():break
+            self.assertEqual(a.writer.drain.await_count,count)
+            self.assertEqual(a.writer.write.call_count,2)
+            self.assertEqual(b"".join(c.args[0] for c in a.writer.write.call_args_list),bytes(range(144,150)))
+            self.assertEqual(m._schedule_isolate_member.called,isolated)
+            if not isolated:
+                self.assertEqual(a.consecutive_drain_timeouts,0)
+                a.generation+=1
+                task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+    async def test_probe_coalescing_and_close(self):
+        link=await self.report()
+        m=group()
+        link.sample_if_due(m.hass)
+        self.assertEqual(len(m.tasks),0)
+        link.buffer_at-=900000
+        link.sample_if_due(m.hass)
+        link.sample_if_due(m.hass)
+        self.assertEqual(len(m.tasks),1)
+        await asyncio.sleep(0)
+        link.close()
+        await cleanup(m)
+        self.assertTrue(m.tasks[0].cancelled())
+        self.assertEqual(link.recovery_ms(0),0)
 
 if __name__=="__main__":
     unittest.main(verbosity=2)

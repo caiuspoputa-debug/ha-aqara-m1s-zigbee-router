@@ -237,6 +237,7 @@ class GroupMember:
     last_error: str | None = None
     generation: int = 0
     consecutive_drain_timeouts: int = 0
+    rt_buffer_deferrals: int = 0
     receiver_health_task: asyncio.Task | None = None
     last_receiver_health: dict[str, Any] | None = None
     stale_health_samples: int = 0
@@ -758,6 +759,10 @@ class AqaraM1SMediaGroupManager:
                 for m in self.ready_members if m.rt_link
             },
             "rt2_extra_sent_ms": self._rt_extra_chunks * GROUP_TRANSPORT_PERIOD_MS,
+            "rt2_buffer_deferrals": {
+                m.client.host: m.rt_buffer_deferrals for m in self.members.values()
+                if m.rt_buffer_deferrals
+            },
             "architecture": "google_home_style_coordinator_independent_receivers",
             "stream_sequence": self._sequence,
             "tcp_batch_periods": GROUP_TRANSPORT_BATCH_CHUNKS,
@@ -1731,6 +1736,7 @@ class AqaraM1SMediaGroupManager:
         for member in self.active_members:
             member.lag_since_monotonic = None
             member.lag_peak_chunks = 0
+            member.rt_buffer_deferrals = 0
             member.ready_for_fanout = False
             member.shared_cursor = None
             member.join_at_sequence = 0
@@ -1967,6 +1973,19 @@ class AqaraM1SMediaGroupManager:
         delay = deadline - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
+
+    def _rt2_recovery_ms(self, member: GroupMember) -> int:
+        """Only defer a soft transport fault for a live, recoverable RT2 stream."""
+        link = member.rt_link
+        cursor = member.shared_cursor
+        if (not self.rt_enabled or link is None or member.detaching
+                or not member.ready_for_fanout or member.writer is None
+                or member.writer.is_closing() or member.stale_health_samples
+                or cursor is None or not self._pcm_history
+                or cursor < self._pcm_history[0][0]):
+            return 0
+        lag = max(0, self._transport_released_sequence - cursor)
+        return link.recovery_ms(lag * GROUP_TRANSPORT_PERIOD_MS)
 
     def _schedule_isolate_member(self, member: GroupMember, *, reason: str) -> None:
         if member.detaching:
@@ -2419,8 +2438,32 @@ class AqaraM1SMediaGroupManager:
                             WRITER_DRAIN_TIMEOUT,
                         )
                         continue
+                    # The payload is already in TCP. Wait once more for that
+                    # exact write, without sending it twice or pausing peers.
+                    budget_ms = self._rt2_recovery_ms(member)
+                    if budget_ms > 0 and not self.rt_finishing:
+                        member.rt_buffer_deferrals += 1
+                        extra = min(WRITER_DRAIN_TIMEOUT, budget_ms / 1000)
+                        _LOGGER.info(
+                            "RT2 buffered TCP retry member=%s wait_ms=%s",
+                            member.diagnostic_name, round(extra * 1000),
+                        )
+                        try:
+                            await asyncio.wait_for(writer.drain(), timeout=extra)
+                        except asyncio.TimeoutError:
+                            if (generation != member.generation or member.writer is not writer
+                                    or member.detaching):
+                                return
+                            consecutive_timeouts += 1
+                            member.consecutive_drain_timeouts = consecutive_timeouts
+                        else:
+                            if (generation != member.generation or member.writer is not writer
+                                    or member.detaching):
+                                return
+                            consecutive_timeouts = member.consecutive_drain_timeouts = 0
+                            continue
                     timeout_reason = (
-                        f"two consecutive TCP drain timeouts of "
+                        f"{consecutive_timeouts} consecutive TCP drain timeouts, base "
                         f"{WRITER_DRAIN_TIMEOUT:.2f}s"
                     )
                     member_isolation_requested = True
@@ -3609,12 +3652,13 @@ class AqaraM1SMediaGroupManager:
                         member.was_online = False
                         member.online_since_monotonic = None
 
-                # A member-specific cursor lag is hard evidence that its acoustic
-                # position can no longer be trusted. Quarantine only that member;
-                # healthy receivers and the common FFmpeg clock keep running.
+                # TCP backlog is not a measurement of acoustic position. Keep a
+                # healthy receiver if its own PCM can cover the next check.
                 for member in list(self.ready_members):
                     if member.shared_cursor is None:
                         continue
+                    if self.rt_enabled and member.rt_link and not self.rt_finishing:
+                        member.rt_link.sample_if_due(self.hass)
                     lag_seconds = max(
                         0, self._transport_released_sequence - member.shared_cursor
                     ) * CHUNK_SECONDS
@@ -3623,11 +3667,20 @@ class AqaraM1SMediaGroupManager:
                     )
                     if not decision.requires_member_isolation:
                         continue
+                    budget_ms = self._rt2_recovery_ms(member)
+                    if budget_ms >= round(RECONCILE_SECONDS * 1000):
+                        member.rt_buffer_deferrals += 1
+                        _LOGGER.info(
+                            "RT2 buffered lag member=%s lag_ms=%s budget_ms=%s action=keep_receiver",
+                            member.diagnostic_name, round(lag_seconds * 1000), budget_ms,
+                        )
+                        continue
                     self._schedule_isolate_member(
                         member,
                         reason=(
                             f"shared PCM cursor lag {int(lag_seconds * 1000)} ms "
-                            f"exceeded {int(GROUP_HARD_SYNC_LOSS_SECONDS * 1000)} ms"
+                            f"exceeded {int(GROUP_HARD_SYNC_LOSS_SECONDS * 1000)} ms "
+                            f"RT2 recovery budget={budget_ms} ms"
                         ),
                     )
                     # Bound recovery work to one affected receiver per pass.

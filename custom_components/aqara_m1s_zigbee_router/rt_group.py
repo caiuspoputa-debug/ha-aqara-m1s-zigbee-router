@@ -13,6 +13,8 @@ CONTROL_TIMEOUT = 1.0
 PERIOD_US = 35_000
 BUFFER_CHUNKS = 143
 BUFFER_MS = BUFFER_CHUNKS * PERIOD_US // 1000
+BUFFER_MARGIN_MS = 500
+BUFFER_SAMPLE_MAX_AGE_US = 4_000_000
 # A single network delay must not change the rate of the entire group.
 # Allow ordinary drift and up to four full ALSA periods of disagreement.
 MAX_PHASE_SPREAD_US = 4 * PERIOD_US
@@ -48,6 +50,8 @@ class Link:
         self.delta=None
         self.buffer_ms=None
         self.buffer_at=0
+        self._played_at = None
+        self._buffer_task = None
 
     @classmethod
     async def connect(cls,host):
@@ -59,7 +63,46 @@ class Link:
         raise ConnectionError("RT control unavailable")
 
     def close(self):
+        if self._buffer_task is not None:
+            self._buffer_task.cancel()
+        self._played_at = None
         self.writer.close()
+
+    def recovery_ms(self, lag_ms):
+        """Bound waiting by measured PCM, assuming no further packets arrive."""
+        if (self._played_at is None or self.buffer_ms is None or
+                self.writer.is_closing() or self.reader.at_eof()):
+            return 0
+        age_us = now() - self._played_at
+        if not 0 <= age_us <= BUFFER_SAMPLE_MAX_AGE_US:
+            return 0
+        remaining = self.buffer_ms - (age_us + 999) // 1000
+        # Current reserve already reflects missing packets. Do not subtract
+        # lag twice. Bound it separately so a stuck writer cannot wait forever.
+        return max(0, min(remaining, BUFFER_MS - lag_ms) - BUFFER_MARGIN_MS)
+
+    def sample_if_due(self, hass):
+        """Use the existing control channel. Never wait in the fanout loop."""
+        if (self.lock.locked() or self.writer.is_closing() or self.reader.at_eof()
+                or now() - self.buffer_at < 750_000
+                or (self._buffer_task is not None and not self._buffer_task.done())):
+            return
+        self._buffer_task = hass.async_create_background_task(
+            self._sample_buffer(), "m1s_rt2_buffer"
+        )
+
+    async def _sample_buffer(self):
+        if self.lock.locked() or self.writer.is_closing():
+            return
+        try:
+            await self.query()
+        except TimeoutError:
+            # Keep aging the last confirmed sample. The next query will
+            # discard the delayed response via the existing ordered protocol.
+            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._played_at = None
+            _LOG.debug("RT2 buffer sample unavailable: %s", exc)
 
     async def _read_reply(self):
         # RT2.29 sends one line for every Q, S and R, without a request ID.
@@ -84,6 +127,7 @@ class Link:
             self._reply_due = True
             line = await self._read_reply()
             b = now()
+            self._played_at = None
             t, state, n, d, at, first, shift, rate, u, *extra = map(int, line.split())
             if len(extra)>1 or (extra and not 0 <= extra[0] <= BUFFER_CHUNKS*1120):
                 raise ConnectionError("RT2 invalid buffer report")
@@ -95,6 +139,11 @@ class Link:
             if (u < t or rtt < 0 or b - a > CONTROL_TIMEOUT * 1_000_000
                     or (state == 2 and not 0 <= u - at <= 3 * PERIOD_US)):
                 rtt = float("inf")
+            if (rtt < float("inf") and self.buffer_ms is not None
+                    and n > 0 and d in (4480, 8960)):
+                # a is the local send time. Debit the complete round trip
+                # and the hub sample age without comparing two clock domains.
+                self._played_at = a - (u - at)
             return rtt, (t + u - a - b) / 2, state, n, d, at, shift
 
     async def batch(self):
