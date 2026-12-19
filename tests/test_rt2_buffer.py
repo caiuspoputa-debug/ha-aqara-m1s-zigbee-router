@@ -39,10 +39,11 @@ def group(connections=(), radio=True):
                        diagnostic_name=str(i), detaching=False, lag_peak_chunks=0,
                        lag_since_monotonic=None, prepare_task=None, consecutive_drain_timeouts=0,
                        rt_buffer_deferrals=0, stale_health_samples=0, aligned_since_monotonic=None,
-                       was_online=True, receiver_health_task=None, prepare_failures=0,
+                       selected=True, state="playing_group", was_online=True, receiver_health_task=None, prepare_failures=0,
                        last_health_probe_monotonic=float("inf"))
                  for i,(l,w) in enumerate(connections)}
     m.rt_enabled = m.desired_playing = True
+    m.individual_intent, m.sound_intent = set(), set()
     m._shutting_down = m.rt_finishing = m._source_rebuffering = False
     m._cohort_realigning=False
     m._member_online=lambda member: True
@@ -234,13 +235,81 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         with patch.object(rt_group,"now",return_value=4000000):
             self.assertEqual(link.recovery_ms(1680),1450)
         with patch.object(rt_group,"now",return_value=5100000):
+            self.assertEqual(link.recovery_ms(1155),350)
+        with patch.object(rt_group,"now",return_value=5450000):
             self.assertEqual(link.recovery_ms(1155),0)
+
+    async def test_control_loss_cannot_refill_or_erase_pcm(self):
+        link=await self.report(4970,age=20000,now=1000000)
+        deadline=link._reserve_until
+        with patch.object(rt_group,"CONTROL_TIMEOUT",0.005):
+            await link._sample_buffer()
+        self.assertTrue(link._reply_due)
+        link.reader.feed_data(b"900000 2 151 4480 900000 0 0 0 900000 160160\n")
+        for line in (b"bad", b"1000000 2 150 4480 900000 0 0 0 1000000 160160",
+                     b"2000000 2 151 4480 1100000 0 0 0 2000000 160160",
+                     b"2100000 2 152 0 2100000 0 0 0 2100000 160160",
+                     b"2200000 2 153 4480 2200000 0 0 0 2200000"):
+            link.reader.feed_data(line+b"\n")
+            with patch.object(rt_group,"now",return_value=3000000):
+                await link._sample_buffer()
+                self.assertEqual(link._reserve_until,deadline)
+                self.assertEqual(link.recovery_ms(1785),2450)
+        self.assertFalse(link._reply_due)
+        with patch.object(rt_group,"now",return_value=6000000):
+            self.assertEqual(link.recovery_ms(1785),0)
+            link.reader.feed_data(b"4000000 2 175 4480 3999000 0 0 0 4000000 148800\n")
+            await link.query()
+            self.assertEqual(link.remaining_ms(),4649)
+
+    async def test_confirmed_empty_stop_regression_and_smaller_report(self):
+        for state,n,frames,remaining in ((2,151,0,0),(3,151,160000,0),(2,1,160000,0),(2,150,3200,100)):
+            link=await self.report(now=1000000)
+            link.reader.feed_data(f"2000000 {state} {n} 4480 1999000 0 0 0 2000000 {frames}\n".encode())
+            with patch.object(rt_group,"now",return_value=2100000):
+                await link.query()
+                self.assertEqual(link.remaining_ms(),remaining)
+                self.assertEqual(link.recovery_ms(1200),0)
+
+    async def test_offline_control_gap_recovery_and_expiry(self):
+        link=await self.report(4970,age=20000,now=1000000)
+        m=self.setup_members([link],[1785])
+        a=m.members[0]
+        online=False
+        m._member_online=m._eligible=lambda _:online
+        with patch.object(rt_group,"now",return_value=5100000), patch.object(link,"sample_if_due"):
+            await self.check_once(m)
+            self.assertEqual(a.rt_last_recovery["budget_ms"],350)
+            self.assertFalse(a.was_online)
+            online=True
+            m._shutting_down=False
+            a.shared_cursor=150
+            await self.check_once(m)
+            self.assertTrue(a.was_online)
+            self.assertEqual(a.state,"playing_group")
+            m._schedule_isolate_member.assert_not_called()
+        online=False
+        m._shutting_down=False
+        with patch.object(rt_group,"now",return_value=5500000), patch.object(link,"sample_if_due"):
+            await self.check_once(m)
+            m._schedule_isolate_member.assert_called_once()
+            self.assertEqual(a.rt_last_recovery["reason"],"no_safe_reserve")
+
+    async def test_explicit_intent_wins_even_during_offline(self):
+        for intent in ("remove","individual_intent","sound_intent","finishing"):
+            m=self.setup_members([await self.report()],[0])
+            m._member_online=m._eligible=lambda _:False
+            if intent=="remove":m.members[0].selected=False
+            elif intent=="finishing":m.rt_finishing=True
+            else:getattr(m,intent).add(0)
+            await self.check_once(m)
+            m._schedule_isolate_member.assert_called_once()
 
     async def test_missing_stale_closed_and_unhealthy(self):
         for kwargs in (dict(ms=None),dict(ms=0),dict(state=3),dict(age=110000),dict(delay=0)):
             link=await self.report(**kwargs)
             self.assertEqual(link.recovery_ms(1400),0)
-        for scenario in ("stale","history","legacy","closed","control","expired"):
+        for scenario in ("stale","history","legacy","closed","control","reset","expired"):
             link=await self.report()
             m=self.setup_members([link],[1470])
             a=m.members[0]
@@ -249,7 +318,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             if scenario=="legacy":m.rt_enabled=False
             if scenario=="closed":a.writer.is_closing=lambda:True
             if scenario=="control":link.reader.feed_eof()
-            if scenario=="expired":link._played_at-=4100000
+            if scenario=="reset":link.reader.set_exception(ConnectionResetError())
+            if scenario=="expired":link._reserve_until-=5100000
             await self.check_once(m)
             m._schedule_isolate_member.assert_called_once()
             self.assertEqual(a.rt_buffer_deferrals,0)

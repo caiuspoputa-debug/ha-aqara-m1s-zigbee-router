@@ -238,6 +238,7 @@ class GroupMember:
     generation: int = 0
     consecutive_drain_timeouts: int = 0
     rt_buffer_deferrals: int = 0
+    rt_last_recovery: dict | None = None
     receiver_health_task: asyncio.Task | None = None
     last_receiver_health: dict[str, Any] | None = None
     stale_health_samples: int = 0
@@ -759,6 +760,14 @@ class AqaraM1SMediaGroupManager:
                 for m in self.ready_members if m.rt_link
             },
             "rt2_extra_sent_ms": self._rt_extra_chunks * GROUP_TRANSPORT_PERIOD_MS,
+            "rt2_remaining_ms": {
+                m.client.host: m.rt_link.remaining_ms()
+                for m in self.ready_members if m.rt_link
+            },
+            "rt2_last_recovery": {
+                m.client.host: m.rt_last_recovery for m in self.members.values()
+                if m.rt_last_recovery is not None
+            },
             "rt2_buffer_deferrals": {
                 m.client.host: m.rt_buffer_deferrals for m in self.members.values()
                 if m.rt_buffer_deferrals
@@ -1737,6 +1746,7 @@ class AqaraM1SMediaGroupManager:
             member.lag_since_monotonic = None
             member.lag_peak_chunks = 0
             member.rt_buffer_deferrals = 0
+            member.rt_last_recovery = None
             member.ready_for_fanout = False
             member.shared_cursor = None
             member.join_at_sequence = 0
@@ -1974,18 +1984,29 @@ class AqaraM1SMediaGroupManager:
         if delay > 0:
             await asyncio.sleep(delay)
 
-    def _rt2_recovery_ms(self, member: GroupMember) -> int:
+    def _rt2_recovery_ms(self, member: GroupMember, fault: str = "lag") -> int:
         """Only defer a soft transport fault for a live, recoverable RT2 stream."""
         link = member.rt_link
         cursor = member.shared_cursor
         if (not self.rt_enabled or link is None or member.detaching
-                or not member.ready_for_fanout or member.writer is None
-                or member.writer.is_closing() or member.stale_health_samples
-                or cursor is None or not self._pcm_history
-                or cursor < self._pcm_history[0][0]):
+                or not member.ready_for_fanout or member.writer is None or cursor is None):
             return 0
-        lag = max(0, self._transport_released_sequence - cursor)
-        return link.recovery_ms(lag * GROUP_TRANSPORT_PERIOD_MS)
+        lag = max(0, self._transport_released_sequence - cursor) * GROUP_TRANSPORT_PERIOD_MS
+        budget = 0
+        if member.writer.is_closing() or link.control_closed():
+            reason = "closed"
+        elif member.stale_health_samples:
+            reason = "alsa"
+        elif not self._pcm_history or cursor < self._pcm_history[0][0]:
+            reason = "history"
+        else:
+            budget = link.recovery_ms(lag)
+            reason = "buffered" if budget else "no_safe_reserve"
+        member.rt_last_recovery = {
+            "fault": fault, "reason": reason, "lag_ms": lag, "reported_ms": link.buffer_ms,
+            "remaining_ms": link.remaining_ms(), "budget_ms": budget,
+        }
+        return budget
 
     def _schedule_isolate_member(self, member: GroupMember, *, reason: str) -> None:
         if member.detaching:
@@ -2440,10 +2461,14 @@ class AqaraM1SMediaGroupManager:
                         continue
                     # The payload is already in TCP. Wait once more for that
                     # exact write, without sending it twice or pausing peers.
-                    budget_ms = self._rt2_recovery_ms(member)
-                    if budget_ms > 0 and not self.rt_finishing:
+                    budget_ms = self._rt2_recovery_ms(member, "drain")
+                    extra = min(
+                        budget_ms / 1000,
+                        (rt_group.BUFFER_MS - rt_group.BUFFER_MARGIN_MS) / 1000
+                        - consecutive_timeouts * WRITER_DRAIN_TIMEOUT,
+                    )
+                    if extra > 0 and not self.rt_finishing:
                         member.rt_buffer_deferrals += 1
-                        extra = min(WRITER_DRAIN_TIMEOUT, budget_ms / 1000)
                         _LOGGER.info(
                             "RT2 buffered TCP retry member=%s wait_ms=%s",
                             member.diagnostic_name, round(extra * 1000),
@@ -3639,6 +3664,9 @@ class AqaraM1SMediaGroupManager:
                     elif online and not member.was_online:
                         member.was_online = True
                         member.online_since_monotonic = now
+                        if member.ready_for_fanout and member.writer is not None and not member.detaching:
+                            # The RT2 socket survived an HA polling gap.
+                            continue
                         member.last_prepare_attempt_monotonic = 0.0
                         member.prepare_failures = 0
                         member.next_prepare_monotonic = 0.0
@@ -3653,7 +3681,7 @@ class AqaraM1SMediaGroupManager:
                         member.online_since_monotonic = None
 
                 # TCP backlog is not a measurement of acoustic position. Keep a
-                # healthy receiver if its own PCM can cover the next check.
+                # healthy receiver while it has a safe reserve. Recheck each pass.
                 for member in list(self.ready_members):
                     if member.shared_cursor is None:
                         continue
@@ -3668,7 +3696,7 @@ class AqaraM1SMediaGroupManager:
                     if not decision.requires_member_isolation:
                         continue
                     budget_ms = self._rt2_recovery_ms(member)
-                    if budget_ms >= round(RECONCILE_SECONDS * 1000):
+                    if budget_ms > 0:
                         member.rt_buffer_deferrals += 1
                         _LOGGER.info(
                             "RT2 buffered lag member=%s lag_ms=%s budget_ms=%s action=keep_receiver",
@@ -3713,6 +3741,15 @@ class AqaraM1SMediaGroupManager:
                 # Remove ineligible members independently.
                 for member in list(self.members.values()):
                     if member.writer is not None and not self._eligible(member):
+                        # Only a failed coordinator poll can be deferred. Explicit
+                        # exclusion, sound playback and individual use take priority.
+                        if (not self.rt_finishing and member.selected
+                                and member.entry_id not in self.individual_intent
+                                and member.entry_id not in self.sound_intent
+                                and not self._member_online(member)
+                                and self._rt2_recovery_ms(member, "offline") > 0):
+                            member.rt_buffer_deferrals += 1
+                            continue
                         self._schedule_isolate_member(
                             member, reason="member no longer eligible"
                         )

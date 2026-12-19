@@ -2,11 +2,11 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
-## Versiunea 0.37.39 · Recuperarea întârzierilor pe fiecare hub
+## Versiunea 0.37.40 · Pierderi temporare de comunicație RT2
 
-La întârzieri de transmisie, Home Assistant verifică rezerva audio măsurată pe fiecare hub înainte să îl deconecteze. Așteptarea are o limită și păstrează ceasul comun. Executabilul RT2.38 rămâne același.
+Home Assistant păstrează hubul în grup cât timp rezerva audio confirmată permite recuperarea. O măsurătoare repetată nu prelungește așteptarea. Ceasul comun, pornirea și executabilul RT2.38 rămân neschimbate.
 
-[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.39) · [Diagnostic și revenire](docs/RT2_RO.md)
+[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.40) · [Diagnostic și revenire](docs/RT2_RO.md)
 
 ## Versiunea 0.37.38 · Buffer progresiv pentru grup
 

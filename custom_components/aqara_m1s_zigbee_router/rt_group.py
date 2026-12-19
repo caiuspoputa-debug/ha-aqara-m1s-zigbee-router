@@ -14,7 +14,6 @@ PERIOD_US = 35_000
 BUFFER_CHUNKS = 143
 BUFFER_MS = BUFFER_CHUNKS * PERIOD_US // 1000
 BUFFER_MARGIN_MS = 500
-BUFFER_SAMPLE_MAX_AGE_US = 4_000_000
 # A single network delay must not change the rate of the entire group.
 # Allow ordinary drift and up to four full ALSA periods of disagreement.
 MAX_PHASE_SPREAD_US = 4 * PERIOD_US
@@ -50,7 +49,9 @@ class Link:
         self.delta=None
         self.buffer_ms=None
         self.buffer_at=0
-        self._played_at = None
+        self._reserve_until = 0
+        self._reserve_block = 0
+        self._reserve_at = None
         self._buffer_task = None
 
     @classmethod
@@ -65,25 +66,29 @@ class Link:
     def close(self):
         if self._buffer_task is not None:
             self._buffer_task.cancel()
-        self._played_at = None
+        self._reserve_until = 0
         self.writer.close()
+
+    def control_closed(self):
+        return (self.writer.is_closing() or self.reader.at_eof()
+                or self.reader.exception() is not None)
+
+    def remaining_ms(self):
+        """Conservative PCM remaining on this connection, even during silence."""
+        if not self._reserve_until or self.control_closed():
+            return 0
+        return max(0, min(BUFFER_MS, (self._reserve_until - now()) // 1000))
 
     def recovery_ms(self, lag_ms):
         """Bound waiting by measured PCM, assuming no further packets arrive."""
-        if (self._played_at is None or self.buffer_ms is None or
-                self.writer.is_closing() or self.reader.at_eof()):
-            return 0
-        age_us = now() - self._played_at
-        if not 0 <= age_us <= BUFFER_SAMPLE_MAX_AGE_US:
-            return 0
-        remaining = self.buffer_ms - (age_us + 999) // 1000
+        remaining = self.remaining_ms()
         # Current reserve already reflects missing packets. Do not subtract
         # lag twice. Bound it separately so a stuck writer cannot wait forever.
         return max(0, min(remaining, BUFFER_MS - lag_ms) - BUFFER_MARGIN_MS)
 
     def sample_if_due(self, hass):
         """Use the existing control channel. Never wait in the fanout loop."""
-        if (self.lock.locked() or self.writer.is_closing() or self.reader.at_eof()
+        if (self.lock.locked() or self.control_closed()
                 or now() - self.buffer_at < 750_000
                 or (self._buffer_task is not None and not self._buffer_task.done())):
             return
@@ -101,7 +106,7 @@ class Link:
             # discard the delayed response via the existing ordered protocol.
             pass
         except (OSError, ValueError, RuntimeError) as exc:
-            self._played_at = None
+            # A missed measurement neither empties nor refills the ring.
             _LOG.debug("RT2 buffer sample unavailable: %s", exc)
 
     async def _read_reply(self):
@@ -112,6 +117,7 @@ class Link:
             line = await self.reader.readline()
             self._reply_due = False
         if not line or not line.endswith(b'\n'):
+            self._reserve_until = 0
             raise ConnectionError("RT receiver closed")
         return line
 
@@ -127,8 +133,9 @@ class Link:
             self._reply_due = True
             line = await self._read_reply()
             b = now()
-            self._played_at = None
             t, state, n, d, at, first, shift, rate, u, *extra = map(int, line.split())
+            if state != 2 or n < self._reserve_block or (extra and extra[0] == 0):
+                self._reserve_until = 0
             if len(extra)>1 or (extra and not 0 <= extra[0] <= BUFFER_CHUNKS*1120):
                 raise ConnectionError("RT2 invalid buffer report")
             self.buffer_ms = round(extra[0]/32) if state == 2 and extra else None
@@ -139,11 +146,18 @@ class Link:
             if (u < t or rtt < 0 or b - a > CONTROL_TIMEOUT * 1_000_000
                     or (state == 2 and not 0 <= u - at <= 3 * PERIOD_US)):
                 rtt = float("inf")
-            if (rtt < float("inf") and self.buffer_ms is not None
-                    and n > 0 and d in (4480, 8960)):
-                # a is the local send time. Debit the complete round trip
-                # and the hub sample age without comparing two clock domains.
-                self._played_at = a - (u - at)
+            if self.buffer_ms is not None:
+                # Only a new, trustworthy ALSA period can replenish the
+                # reserve. Never renew a deadline from repeated status reads.
+                duration = extra[0] * 1000 // 32
+                if (rtt < float("inf") and d in (4480, 8960)
+                        and n > self._reserve_block
+                        and (self._reserve_at is None or at > self._reserve_at)):
+                    self._reserve_block, self._reserve_at = n, at
+                    # Debit the entire round trip and the age at the hub.
+                    self._reserve_until = a - (u - at) + duration if duration else 0
+                else:
+                    self._reserve_until = min(self._reserve_until, a + duration)
             return rtt, (t + u - a - b) / 2, state, n, d, at, shift
 
     async def batch(self):

@@ -1,3 +1,11 @@
+# v0.37.40 — Continuitate la pierderi temporare de comunicație RT2
+
+- Integrarea scade timpul scurs din ultima rezervă confirmată pe fiecare hub. O măsurătoare ratată, repetată sau întârziată nu poate prelungi artificial așteptarea.
+- Un hub deja activ poate continua după o interogare HA eșuată. Marja rămâne 500 ms. O conexiune închisă sau un buffer gol anulează perioada de recuperare.
+- Verificarea acceptă și o rezervă utilizabilă mai mică de o secundă. Așteptarea TCP suplimentară ajunge la maximum 2,005 secunde, în limita rezervei, fără retrimiterea datelor.
+- Atributele `rt2_remaining_ms` și `rt2_last_recovery` arată rezerva estimată și ultima decizie pentru fiecare hub.
+- Ceasul comun, pornirea, bufferele, executabilul RT2.38 și funcțiile Zigbee rămân neschimbate.
+
 # v0.37.39 — Verificarea rezervei RT2 înainte de deconectare
 
 - Când trimiterea întârzie cu cel puțin o secundă, HA verifică dacă hubul are suficient audio până la următoarea verificare. Rezerva estimată ține cont de vârsta măsurătorii și de o marjă de 500 ms.
