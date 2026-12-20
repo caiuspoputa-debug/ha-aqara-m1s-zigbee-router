@@ -767,6 +767,10 @@ class AqaraM1SMediaGroupManager:
                 m.client.host: m.rt_link.remaining_ms()
                 for m in self.ready_members if m.rt_link
             },
+            "rt2_sample_age_ms": {
+                m.client.host: m.rt_link.confirmed_age_ms()
+                for m in self.ready_members if m.rt_link
+            },
             "rt2_last_recovery": {
                 m.client.host: m.rt_last_recovery for m in self.members.values()
                 if m.rt_last_recovery is not None
@@ -2001,6 +2005,8 @@ class AqaraM1SMediaGroupManager:
             return 0
         lag = max(0, self._transport_released_sequence - cursor) * GROUP_TRANSPORT_PERIOD_MS
         budget = 0
+        stamp = rt_group.now()
+        remaining = link.remaining_ms(stamp)
         if member.writer.is_closing() or link.control_closed():
             reason = "closed"
         elif member.stale_health_samples:
@@ -2008,11 +2014,12 @@ class AqaraM1SMediaGroupManager:
         elif not self._pcm_history or cursor < self._pcm_history[0][0]:
             reason = "history"
         else:
-            budget = link.recovery_ms(lag)
+            budget = link.recovery_ms(lag, remaining=remaining)
             reason = "buffered" if budget else "no_safe_reserve"
         member.rt_last_recovery = {
             "fault": fault, "reason": reason, "lag_ms": lag, "reported_ms": link.buffer_ms,
-            "remaining_ms": link.remaining_ms(), "budget_ms": budget,
+            **link.reserve_details(stamp),
+            "remaining_ms": remaining, "budget_ms": budget,
         }
         return budget
 

@@ -2,6 +2,12 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## Version 0.37.42 · RT2 buffer estimates
+
+Home Assistant checks each hub more frequently and accounts for when the receiver sampled its audio buffer. Capacity stays at five seconds. The group exposes the age of each confirmed sample in `rt2_sample_age_ms`.
+
+[Release and downloads](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.42) · [Diagnostics and rollback (RO)](docs/RT2_RO.md)
+
 ## Version 0.37.41 · Restoring the RT2 buffer after a group outage
 
 When every RT2 receiver disconnects while the source continues, Home Assistant uses the original stream clock and PCM history to restore the five-second audio buffer. Returning receivers still follow a healthy peer when available.

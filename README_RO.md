@@ -2,6 +2,12 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## Versiunea 0.37.42 · Estimarea rezervei RT2
+
+Home Assistant verifică mai des rezerva fiecărui hub și ține cont de momentul în care hubul a măsurat nivelul audio. Capacitatea rămâne de cinci secunde. Atributul `rt2_sample_age_ms` arată vechimea măsurătorii folosite.
+
+[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.42) · [Diagnostic și revenire](docs/RT2_RO.md)
+
 ## Versiunea 0.37.41 · Refacerea bufferului după deconectarea întregului grup
 
 Când toate huburile RT2 pierd conexiunea, iar sursa continuă, Home Assistant folosește ceasul inițial al fluxului și istoricul audio pentru a reface rezerva de cinci secunde. Dacă există un hub activ cu ceas valid, acesta rămâne reperul de sincronizare.

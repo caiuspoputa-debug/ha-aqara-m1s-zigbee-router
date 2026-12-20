@@ -14,6 +14,8 @@ PERIOD_US = 35_000
 BUFFER_CHUNKS = 143
 BUFFER_MS = BUFFER_CHUNKS * PERIOD_US // 1000
 BUFFER_MARGIN_MS = 500
+BUFFER_SAMPLE_US = 450_000
+BUFFER_REFERENCE_US = 5_000_000
 # A single network delay must not change the rate of the entire group.
 # Allow ordinary drift and up to four full ALSA periods of disagreement.
 MAX_PHASE_SPREAD_US = 4 * PERIOD_US
@@ -53,6 +55,11 @@ class Link:
         self._reserve_block = 0
         self._reserve_at = None
         self._buffer_task = None
+        self._buffer_ref = None
+        self._confirmed_us = None
+        self._confirmed_ms = None
+        self._transit_credit_us = 0
+        self._next_probe = None
 
     @classmethod
     async def connect(cls,host):
@@ -63,33 +70,98 @@ class Link:
                 await asyncio.sleep(.05)
         raise ConnectionError("RT control unavailable")
 
-    def close(self):
+    def _stop_sampling(self):
+        if self._next_probe is not None:
+            self._next_probe.cancel()
+            self._next_probe = None
         if self._buffer_task is not None:
             self._buffer_task.cancel()
-        self._reserve_until = 0
+            self._buffer_task = None
+
+    def close(self):
+        self._stop_sampling()
+        self._invalidate_reserve()
         self.writer.close()
 
     def control_closed(self):
         return (self.writer.is_closing() or self.reader.at_eof()
                 or self.reader.exception() is not None)
 
-    def remaining_ms(self):
+    def _invalidate_reserve(self):
+        self._reserve_until = 0
+        self._confirmed_us = self._confirmed_ms = self._buffer_ref = None
+        self._transit_credit_us = 0
+
+    def confirmed_age_ms(self, stamp=None):
+        """Age used for the reserve, including time on both sides of the link."""
+        if self._confirmed_us is None:
+            return None
+        return max(0, ((now() if stamp is None else stamp) - self._confirmed_us) // 1000)
+
+    def reserve_details(self, stamp):
+        return {
+            "confirmed_ms": self._confirmed_ms,
+            "sample_age_ms": self.confirmed_age_ms(stamp),
+            "timing_credit_ms": self._transit_credit_us // 1000,
+        }
+
+    def _record_reserve(self, a, b, t, u, at, n, first, duration):
+        # With no usable reference, charge the full round trip as in 0.37.41.
+        # A previous fast request was sent at HA time a0 BEFORE the receiver
+        # read it at t0. Thus a0 + (at - t0) is another conservative time
+        # for the new PCM snapshot, even when THIS request was delayed.
+        earliest = a - (u - at)
+        stamp = earliest
+        ref = self._buffer_ref
+        if ref is not None and b - a > 8_000:
+            a0, t0, at0, n0, first0 = ref
+            elapsed = b - a0
+            if (0 < elapsed <= BUFFER_REFERENCE_US and first == first0
+                    and t0 < at <= t <= u and n > n0
+                    and abs(at - at0 - (n - n0) * PERIOD_US) <= 2 * PERIOD_US):
+                # Allow 2 ms plus 2 ms/s for relative monotonic clock drift.
+                # Reject contradictory bounds, including an apparent future sample.
+                floor = a0 + (at - t0) - 2_000 - elapsed // 500
+                if earliest < floor <= b - (u - at):
+                    stamp = floor
+        if 0 <= b - a <= 8_000 and at <= t <= u:
+            self._buffer_ref = a, t, at, n, first
+        self._confirmed_us = stamp
+        self._confirmed_ms = self.buffer_ms
+        self._transit_credit_us = stamp - earliest
+        self._reserve_until = stamp + duration
+
+    def remaining_ms(self, stamp=None):
         """Conservative PCM remaining on this connection, even during silence."""
         if not self._reserve_until or self.control_closed():
             return 0
-        return max(0, min(BUFFER_MS, (self._reserve_until - now()) // 1000))
+        stamp = now() if stamp is None else stamp
+        return max(0, min(BUFFER_MS, (self._reserve_until - stamp) // 1000))
 
-    def recovery_ms(self, lag_ms):
+    def recovery_ms(self, lag_ms, *, remaining=None):
         """Bound waiting by measured PCM, assuming no further packets arrive."""
-        remaining = self.remaining_ms()
+        if remaining is None:
+            remaining = self.remaining_ms()
         # Current reserve already reflects missing packets. Do not subtract
         # lag twice. Bound it separately so a stuck writer cannot wait forever.
         return max(0, min(remaining, BUFFER_MS - lag_ms) - BUFFER_MARGIN_MS)
 
     def sample_if_due(self, hass):
         """Use the existing control channel. Never wait in the fanout loop."""
+        # The manager calls once per second. Take one extra sample half-way
+        # through, even if a writer is stalled. Never build up a timer chain.
+        if self._next_probe is not None:
+            self._next_probe.cancel()
+        if self.control_closed():
+            return
+        self._next_probe = asyncio.get_running_loop().call_later(
+            0.5, self._probe_if_due, hass
+        )
+        self._probe_if_due(hass)
+
+    def _probe_if_due(self, hass):
         if (self.lock.locked() or self.control_closed()
-                or now() - self.buffer_at < 750_000
+                or now() - self.buffer_at < BUFFER_SAMPLE_US
                 or (self._buffer_task is not None and not self._buffer_task.done())):
             return
         self._buffer_task = hass.async_create_background_task(
@@ -117,7 +189,7 @@ class Link:
             line = await self.reader.readline()
             self._reply_due = False
         if not line or not line.endswith(b'\n'):
-            self._reserve_until = 0
+            self._invalidate_reserve()
             raise ConnectionError("RT receiver closed")
         return line
 
@@ -135,7 +207,7 @@ class Link:
             b = now()
             t, state, n, d, at, first, shift, rate, u, *extra = map(int, line.split())
             if state != 2 or n < self._reserve_block or (extra and extra[0] == 0):
-                self._reserve_until = 0
+                self._invalidate_reserve()
             if len(extra)>1 or (extra and not 0 <= extra[0] <= BUFFER_CHUNKS*1120):
                 raise ConnectionError("RT2 invalid buffer report")
             self.buffer_ms = round(extra[0]/32) if state == 2 and extra else None
@@ -150,13 +222,16 @@ class Link:
                 # Only a new, trustworthy ALSA period can replenish the
                 # reserve. Never renew a deadline from repeated status reads.
                 duration = extra[0] * 1000 // 32
-                if (rtt < float("inf") and d in (4480, 8960)
+                if (duration and rtt < float("inf") and d in (4480, 8960)
                         and n > self._reserve_block
                         and (self._reserve_at is None or at > self._reserve_at)):
                     self._reserve_block, self._reserve_at = n, at
-                    # Debit the entire round trip and the age at the hub.
-                    self._reserve_until = a - (u - at) + duration if duration else 0
+                    self._record_reserve(a, b, t, u, at, n, first, duration)
                 else:
+                    # A zero report is also a watermark: a second read of
+                    # this exact period must not revive the empty ring.
+                    if not duration and n > self._reserve_block:
+                        self._reserve_block, self._reserve_at = n, at
                     self._reserve_until = min(self._reserve_until, a + duration)
             return rtt, (t + u - a - b) / 2, state, n, d, at, shift
 
@@ -196,6 +271,7 @@ class Link:
         self.goal=goal
 
     async def drain(self,writer):
+        self._stop_sampling()
         await writer.drain()
         writer.write_eof()
         while (await self.query())[2]!=3:

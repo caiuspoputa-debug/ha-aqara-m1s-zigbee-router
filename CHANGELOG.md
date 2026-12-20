@@ -1,3 +1,10 @@
+# v0.37.42 — Măsurarea rezervei audio RT2 pe fiecare hub
+
+- Home Assistant verifică rezerva audio a fiecărui hub RT2 și la jumătatea intervalului obișnuit de o secundă, dacă legătura de control este liberă.
+- Când cererea ajunge târziu la hub, integrarea poate folosi ora la care RT2 a măsurat efectiv rezerva. Timpul petrecut de răspuns pe drum se scade în continuare.
+- Atributul `rt2_sample_age_ms` arată vechimea probei confirmate. În `rt2_last_recovery` apar nivelul confirmat, vechimea și corecția de timp folosite la ultima decizie.
+- Capacitatea rămâne 5.005 ms pe hub, cu o marjă de 500 ms. Se păstrează executabilul RT2.38, pornirea, controlul volumului, sincronizarea, revenirea în grup și funcțiile Zigbee.
+
 # v0.37.41 — Refacerea rezervei RT2 după deconectarea tuturor huburilor
 
 - După pierderea tuturor conexiunilor audio, primul hub revenit folosește ceasul inițial al fluxului și istoricul PCM. În 0.37.40 rezerva putea rămâne la aproximativ o secundă.

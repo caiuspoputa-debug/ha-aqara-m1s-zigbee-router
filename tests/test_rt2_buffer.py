@@ -477,5 +477,130 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(m.tasks[0].cancelled())
         self.assertEqual(link.recovery_ms(0),0)
 
+    async def timed_read(self, link, start, end, remote, at, n, ms=4963, first=1000):
+        link.reader.feed_data(
+            f"{remote} 2 {n} 4480 {at} {first} 0 0 {remote} {ms*32}\n".encode()
+        )
+        with patch.object(rt_group, "now", side_effect=[start, end]):
+            return await link.query()
+
+    async def reference(self):
+        link = rt_group.Link(asyncio.StreamReader(), NS(write=Mock(), close=Mock(),
+                                                        is_closing=lambda:False))
+        # Receiver clock is 20 seconds ahead, with 1 ms in each direction.
+        await self.timed_read(link, 1_000_000, 1_002_000, 21_001_000, 21_000_000, 300)
+        return link
+
+    async def test_no_ack_does_not_invent_pcm_from_the_sender_cursor(self):
+        link = await self.reference()
+        m = self.setup_members([link], [1155])
+        a = m.members[0]
+        with patch.object(rt_group, "now", return_value=5_261_000):
+            self.assertEqual(m._rt2_recovery_ms(a), 201)
+        d = a.rt_last_recovery
+        self.assertEqual([d[k] for k in ("lag_ms", "confirmed_ms", "sample_age_ms",
+                                        "remaining_ms", "budget_ms")],
+                         [1155, 4963, 4262, 701, 201])
+        a.shared_cursor = 150
+        with patch.object(rt_group, "now", return_value=6_000_000):
+            self.assertEqual(m._rt2_recovery_ms(a), 0)
+            self.assertEqual(a.rt_last_recovery["remaining_ms"], 0)
+
+    async def test_request_latency_corrects_only_the_buffer(self):
+        link = await self.reference()
+        # 800 ms in transit, but the hub took its snapshot just 20 ms ago.
+        row = await self.timed_read(link, 2_000_000, 2_805_000, 22_800_000, 22_785_000, 351)
+        self.assertEqual(row, (805000, 20397500, 2, 351, 4480, 22785000, 0))
+        self.assertTrue(4935 <= link.remaining_ms(2_805_000) <= 4943)
+        self.assertTrue(20 <= link.confirmed_age_ms(2_805_000) <= 28)
+        self.assertGreater(link._transit_credit_us, 780_000)
+        self.assertIsNone(link.delta)
+        self.assertIsNone(link.goal)
+        self.assertFalse(link.servo.obs)
+        self.assertEqual(link.remaining_ms(7_805_000), 0)
+
+    async def test_reply_latency_is_still_debited(self):
+        link = await self.reference()
+        await self.timed_read(link, 2_000_000, 2_805_000, 22_001_000, 21_980_000, 328)
+        self.assertEqual(link._transit_credit_us, 0)
+        self.assertEqual(link.confirmed_age_ms(2_805_000), 826)
+        self.assertEqual(link.remaining_ms(2_805_000), 4137)
+
+    async def test_asymmetric_delays_do_not_overstate_known_reserve(self):
+        for outbound in (1, 23, 140, 400, 800):
+            for inbound in (1, 35, 155, 650, 800):
+                if outbound + inbound >= 1000:
+                    continue
+                link = await self.reference()
+                read = 2_000_000 + outbound * 1000
+                received = read + inbound * 1000
+                periods = (read - 1_000_000) // 35_000
+                capture = 1_000_000 + periods * 35_000
+                await self.timed_read(link, 2_000_000, received, read + 20_000_000,
+                                      capture + 20_000_000, 300 + periods)
+                real = 4963 - (received - capture) // 1000
+                estimate = link.remaining_ms(received)
+                self.assertLessEqual(estimate, real)
+                self.assertGreaterEqual(estimate, real - 9)
+
+    async def test_reference_must_be_recent_and_consistent(self):
+        for start, n, first, t, at in (
+            (7_005_000,494,1000,27_805_000,27_790_000), # stale reference
+            (2_000_000,351,9999,22_800_000,22_785_000), # new playout
+            (2_000_000,325,1000,22_800_000,22_785_000), # inconsistent progress
+            (2_000_000,360,1000,23_114_000,23_100_000), # clock jump
+        ):
+            link = await self.reference()
+            await self.timed_read(link, start, start+805_000, t, at, n, first=first)
+            self.assertEqual(link._transit_credit_us, 0)
+            self.assertEqual(link._reserve_until, start - (t-at) + 4_963_000)
+
+    async def test_no_renewal_from_same_block_after_empty(self):
+        link = await self.reference()
+        for ms in (0, 4963):
+            await self.timed_read(link, 2_000_000, 2_805_000, 22_800_000, 22_785_000, 351, ms)
+            self.assertEqual(link.remaining_ms(2_805_000), 0)
+            self.assertIsNone(link.confirmed_age_ms(2_805_000))
+        await self.timed_read(link, 2_820_000, 2_822_000, 22_821_000, 22_820_000, 352, 410)
+        self.assertEqual(link.remaining_ms(2_822_000), 407)
+        with patch.object(rt_group, "now", return_value=2_822_000):
+            self.assertEqual(link.recovery_ms(1155), 0)
+
+    async def test_half_second_sample_coalesces_and_stops(self):
+        link = await self.reference()
+        m = group()
+        with patch.object(rt_group, "now", return_value=1_010_000):
+            link.sample_if_due(m.hass)
+            first = link._next_probe
+            link.sample_if_due(m.hass)
+            self.assertTrue(first.cancelled())
+            self.assertEqual(m.tasks, [])
+        with patch.object(rt_group, "now", return_value=1_510_000):
+            async with link.lock:
+                link._probe_if_due(m.hass)
+                self.assertEqual(m.tasks, [])
+            link._probe_if_due(m.hass)
+            link._probe_if_due(m.hass)
+            self.assertEqual(len(m.tasks), 1)
+            pending = link._next_probe
+            link.close()
+            self.assertTrue(pending.cancelled())
+        await cleanup(m)
+
+    async def test_no_extra_poll_during_natural_end(self):
+        link = await self.reference()
+        m = group()
+        with patch.object(rt_group, "now", return_value=1_010_000):
+            link.sample_if_due(m.hass)
+            pending = link._next_probe
+            link.reader.feed_data(b"21010000 3 300 4480 21000000 1000 0 0 21010000 0\n")
+            audio = NS(drain=AsyncMock(), write_eof=Mock())
+            await link.drain(audio)
+            self.assertTrue(pending.cancelled())
+            self.assertEqual(link.remaining_ms(), 0)
+            audio.write_eof.assert_called_once()
+            self.assertEqual(m.tasks, [])
+        link.close()
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

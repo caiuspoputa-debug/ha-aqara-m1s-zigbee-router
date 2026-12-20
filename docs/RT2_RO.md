@@ -1,4 +1,12 @@
-# Aqara M1S Zigbee 0.37.41 · RT2.38
+# Aqara M1S Zigbee 0.37.42 · RT2.38
+
+## Cum citim rezerva în 0.37.42
+
+RT2 trimite nivelul măsurat după predarea unui bloc către ALSA și momentul măsurătorii pe ceasul hubului. HA interoghează hubul și la jumătatea intervalului de o secundă, dacă nu există o citire recentă sau o comandă în curs. Interogările folosesc canalul de control existent. Trimiterea sunetului continuă în paralel.
+
+În 0.37.41 HA scădea din rezervă întregul timp dintre trimiterea cererii și primirea răspunsului. Dacă o cerere petrece 800 ms pe drum și hubul măsoară bufferul la sosire, măsurătoarea poate avea doar câteva milisecunde la primire. În 0.37.42 o probă rapidă din ultimele cinci secunde permite o estimare mai precisă a momentului măsurării pe același hub. Corecția cere același flux, progres coerent al blocurilor și o estimare de timp plauzibilă. HA păstrează o marjă pentru deriva ceasurilor. O întârziere pe drumul de întoarcere rămâne inclusă în vechimea probei.
+
+Dacă nu există un reper bun se aplică estimarea conservatoare anterioară. Fără o nouă măsurătoare validă rezerva continuă să scadă. Întârzierea trimiterii din HA și nivelul memoriei de pe hub sunt mărimi diferite. De exemplu, cu o probă de 4.963 ms veche de 4.262 ms, rezerva estimată este 701 ms. După marja de siguranță rămân cel mult 201 ms. Un decalaj de trimitere de 1.155 ms nu dovedește câte date au ajuns la player.
 
 ## Când se pierd toate conexiunile audio
 
@@ -34,9 +42,10 @@ Hubul care revine preia istoricul de pe ceasul comun. După primele maximum 65 d
 
 - `group_receiver` indică `rt2` când este activ noul receiver.
 - `rt2_buffer_capacity_ms` indică 5005 ms.
-- `rt2_buffer_ms` arată rezerva efectivă de PCM în memoria fiecărui hub, după predarea unui bloc către ALSA. De exemplu, la capacitate maximă se pot vedea 4970 ms. Măsurarea se face periodic, de regulă la aproximativ o secundă. O valoare nulă indică o probă absentă sau expirată.
+- `rt2_buffer_ms` arată rezerva efectivă de PCM în memoria fiecărui hub, după predarea unui bloc către ALSA. De exemplu, la capacitate maximă se pot vedea 4970 ms. Măsurarea se face periodic, de regulă la aproximativ o jumătate de secundă. O valoare nulă indică o probă absentă sau expirată.
+- `rt2_sample_age_ms` indică vechimea estimată în ms a ultimei probe confirmate pentru fiecare conexiune. Este nulă dacă lipsește o confirmare validă.
 - `rt2_remaining_ms` estimează rezerva rămasă în momentul actualizării atributelor, înaintea marjei de 500 ms. Valoarea zero poate indica și lipsa unei măsurători valide.
-- `rt2_last_recovery` reține ultima verificare de recuperare pe hub în sesiunea curentă. Include tipul problemei, motivul deciziei, întârzierea, ultima valoare raportată, estimarea și timpul suplimentar permis. `buffered` indică o rezervă utilizabilă. `no_safe_reserve` indică epuizarea timpului permis. `closed`, `history` și `alsa` indică o conexiune închisă, lipsa istoricului sau o problemă la ieșirea audio.
+- `rt2_last_recovery` reține ultima verificare de recuperare pe hub în sesiunea curentă. Include tipul problemei, motivul deciziei, întârzierea, ultima valoare raportată, estimarea și timpul suplimentar permis. `confirmed_ms` este nivelul confirmat, `sample_age_ms` este vechimea folosită la decizie, iar `timing_credit_ms` este partea din timpul cererii exclusă din vechime cu ajutorul reperului rapid. `buffered` indică o rezervă utilizabilă. `no_safe_reserve` indică epuizarea timpului permis. `closed`, `history` și `alsa` indică o conexiune închisă, lipsa istoricului sau o problemă la ieșirea audio.
 - `rt2_buffer_deferrals` numără amânările pentru fiecare hub în timpul redării. Un incident poate genera mai multe amânări. Un dicționar gol indică zero amânări.
 - `rt2_history_rejoins` numără huburile reconectate pe baza ceasului păstrat de HA în fluxul curent. Cele care se aliniază ulterior la un hub activ intră numai în contorul general `single_receiver_rejoins`.
 - `rt2_extra_sent_ms` arată avansul suplimentar trimis de HA.
@@ -44,13 +53,13 @@ Hubul care revine preia istoricul de pe ceasul comun. După primele maximum 65 d
 
 ## Instalare și revenire
 
-Actualizează din Marketplace sau extrage `M1S-0.37.41-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
+Actualizează din Marketplace sau extrage `M1S-0.37.42-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
 
-Pentru revenire, oprește grupul, restaurează 0.37.40 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
+Pentru revenire, oprește grupul, restaurează 0.37.41 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
 
 ## Verificări și compilare
 
-Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.40 ca argument pentru `verify.py`. Testele rulează local.
+Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.41 ca argument pentru `verify.py`. Testele rulează local.
 
 ```sh
 python -B verify.py
