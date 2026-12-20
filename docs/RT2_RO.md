@@ -1,4 +1,12 @@
-# Aqara M1S Zigbee 0.37.42 · RT2.38
+# Aqara M1S Zigbee 0.37.43 · RT2.38
+
+## Reluarea automată după repornire în 0.37.43
+
+La pornire, integrarea înregistrează ca playere doar routerele audio. Până în 0.37.42, verificarea grupului număra și coordonatorul Zigbee dedicat. Într-o configurație cu șase routere și un coordonator, Home Assistant aștepta șapte înregistrări și ajungea la limita de 30 de secunde, cu mesajul `membership_not_settled`.
+
+În 0.37.43, intrările dezactivate și cele cu rolul confirmat `coordinator` sunt excluse. Intrările active cu rol necunoscut rămân în numărătoare. Redarea automată poate începe când routerele sunt înregistrate, selecția a rămas stabilă timp de două secunde și toate playerele selectate sunt conectate și pregătite. Cele două secunde se referă doar la stabilizarea selecției. Pornirea Home Assistant, pregătirea playerelor și preîncărcarea audio durează separat.
+
+Pentru verificare, consultă atributele grupului după reluarea postului. Când toate playerele sunt disponibile, `startup_membership_settled` trebuie să fie `true`, `startup_restore_fallback_reason` trebuie să fie `null`, iar `startup_selected_receiver_count` trebuie să corespundă cu `startup_selected_member_count`. Valoarea `startup_restore_max_wait_seconds` rămâne 30. Dacă un router lipsește, grupul poate începe cu playerele disponibile la expirarea termenului, iar routerul se poate alătura ulterior.
 
 ## Cum citim rezerva în 0.37.42
 
@@ -53,13 +61,13 @@ Hubul care revine preia istoricul de pe ceasul comun. După primele maximum 65 d
 
 ## Instalare și revenire
 
-Actualizează din Marketplace sau extrage `M1S-0.37.42-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
+Actualizează din Marketplace sau extrage `M1S-0.37.43-RT2.zip` în directorul de configurare HA, peste integrarea existentă. Verifică poziția fișierului `custom_components/aqara_m1s_zigbee_router/manifest.json`. Repornește Home Assistant Core. Pe routerele audio compatibile configurate pentru RT2, integrarea instalează automat `group_rt2_5s` separat, cu verificare SHA-256 și cu aceeași rezervă de spațiu. La prima instalare transferul poate dura. Coordonatorul dedicat rămâne exclus.
 
-Pentru revenire, oprește grupul, restaurează 0.37.41 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
+Pentru revenire, oprește grupul, restaurează 0.37.42 din Marketplace sau arhiva anterioară și repornește Core. Ambele versiuni utilizează același binar RT2.38.
 
 ## Verificări și compilare
 
-Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.41 ca argument pentru `verify.py`. Testele rulează local.
+Din arhiva cu surse, cu Python 3.11 sau ulterior, PyYAML și Zig, se pot rula comenzile de mai jos. Pentru comparația binară între versiuni, transmite calea arhivei de instalare 0.37.42 ca argument pentru `verify.py`. Testele rulează local.
 
 ```sh
 python -B verify.py

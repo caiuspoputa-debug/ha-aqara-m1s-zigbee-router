@@ -1,3 +1,9 @@
+# v0.37.43 — Reluarea radioului fără așteptarea coordonatorului Zigbee
+
+- La reluarea automată a radioului după repornirea Home Assistant, grupul exclude din numărătoare coordonatorul Zigbee dedicat. În 0.37.42, grupul putea aștepta 30 de secunde chiar dacă toate playerele selectate erau pregătite.
+- Grupul păstrează cele două secunde de stabilizare a selecției și verifică fiecare player selectat. Dacă un router audio întârzie, rămâne limita de 30 de secunde și posibilitatea de a intra în grup mai târziu.
+- Sincronizarea, bufferul de cinci secunde, estimarea rezervei din 0.37.42, volumul și executabilul RT2.38 rămân neschimbate.
+
 # v0.37.42 — Măsurarea rezervei audio RT2 pe fiecare hub
 
 - Home Assistant verifică rezerva audio a fiecărui hub RT2 și la jumătatea intervalului obișnuit de o secundă, dacă legătura de control este liberă.

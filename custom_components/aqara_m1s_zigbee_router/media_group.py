@@ -37,6 +37,7 @@ from .group_sync import (
 )
 
 from .const import (
+    CONF_ZIGBEE_ROLE,
     DATA_RADIO_PLAYERS,
     DOMAIN,
     media_group_signal,
@@ -555,18 +556,19 @@ class AqaraM1SMediaGroupManager:
         )
 
     def _startup_configured_member_count(self) -> int:
-        """Return enabled Aqara entries expected to register during HA startup."""
+        """Count enabled audio routers, including entries whose role is not known yet."""
         try:
             return sum(
                 1
                 for entry in self.hass.config_entries.async_entries(DOMAIN)
                 if getattr(entry, "disabled_by", None) is None
+                and entry.data.get(CONF_ZIGBEE_ROLE) != "coordinator"
             )
         except Exception:
             return len(self.members)
 
     def _startup_membership_settled(self) -> bool:
-        """True once all enabled entries are registered and selection stopped moving."""
+        """True once enabled audio routers are registered and selection has settled."""
         expected = self._startup_configured_member_count()
         if expected and len(self.members) < expected:
             return False
@@ -3798,7 +3800,7 @@ class AqaraM1SMediaGroupManager:
 
                 # Normal playback may start as soon as any prepared receiver exists.
                 # Startup/restored playback is stricter: wait until Home Assistant
-                # has loaded the whole enabled Aqara cohort, membership selection has
+                # has loaded the enabled audio routers, membership selection has
                 # settled, and every selected hub is online with receiver 12347 open.
                 # Prefer the full cohort, but do not let one offline hub block a
                 # restored station forever. After the bounded startup window, begin

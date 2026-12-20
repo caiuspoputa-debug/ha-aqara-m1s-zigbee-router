@@ -2,6 +2,12 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## Versiunea 0.37.43 · Reluarea radioului după repornirea Home Assistant
+
+Grupul audio exclude coordonatorul Zigbee dedicat când verifică dacă toate routerele s-au înregistrat. Dacă playerele selectate sunt pregătite, redarea poate începe după stabilizarea selecției. Rămâne limita de 30 de secunde pentru routerele care întârzie.
+
+[Descarcă versiunea](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.43) · [Diagnostic și revenire](docs/RT2_RO.md)
+
 ## Versiunea 0.37.42 · Estimarea rezervei RT2
 
 Home Assistant verifică mai des rezerva fiecărui hub și ține cont de momentul în care hubul a măsurat nivelul audio. Capacitatea rămâne de cinci secunde. Atributul `rt2_sample_age_ms` arată vechimea măsurătorii folosite.

@@ -11,6 +11,7 @@ pkg = types.ModuleType("m1s_rt2_test")
 pkg.__path__ = [str(root)]
 sys.modules["m1s_rt2_test"] = pkg
 from m1s_rt2_test import rt_group
+from m1s_rt2_test.const import CONF_ZIGBEE_ROLE, DOMAIN
 from m1s_rt2_test.audio_batch import next_batch_boundary
 from m1s_rt2_test.group_sync import decide_group_sync_recovery
 _LOGGER = logging.getLogger("test")
@@ -21,6 +22,8 @@ methods = set("""
     _fanout_frame _flush_fanout_tail _broadcast_loop _write_member_burst _member_payload
     _member_writer_loop _member_chunk ffmpeg_running ready_members active_members
     _reconcile_loop _rt2_recovery_ms _schedule_rt_join
+    _startup_configured_member_count _startup_membership_settled
+    _startup_selected_members _startup_cohort_receivers_ready _startup_restore_timed_out
 """.split())
 manager.bases = []
 manager.body = [n for n in manager.body if getattr(n, "name", "") in methods]
@@ -87,6 +90,67 @@ async def cleanup(m):
     for r in await asyncio.gather(*m.tasks,return_exceptions=True):
         if isinstance(r,Exception):
             raise r
+
+class StartupRestore(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.entries = [NS(data={CONF_ZIGBEE_ROLE: "router"}, disabled_by=None)
+                        for _ in range(6)]
+        self.entries.append(NS(data={CONF_ZIGBEE_ROLE: "coordinator"}, disabled_by=None))
+        m = self.m = group([(None, object()) for _ in range(6)])
+        m.hass.config_entries = NS(async_entries=Mock(return_value=self.entries))
+        m.ffmpeg = None
+        m.broadcast_task = None
+        m.media_url = "test-station"
+        m._lock = asyncio.Lock()
+        m._signal_update = lambda: setattr(m, "_shutting_down", True)
+        m._start_ffmpeg_locked = AsyncMock()
+        m._membership_last_change_monotonic = 100
+        m._startup_restore_pending = True
+        m._startup_restore_deadline_monotonic = 100 + STARTUP_RESTORE_MAX_WAIT_SECONDS
+        m._startup_restore_fallback_reason = None
+
+    async def tick(self, elapsed):
+        self.m._shutting_down = False
+        with patch.dict(globals(), time=NS(monotonic=lambda: 100 + elapsed),
+                        asyncio=NS(sleep=AsyncMock(), current_task=asyncio.current_task)):
+            await self.m._reconcile_loop()
+
+    async def test_six_routers_and_coordinator_start_together_after_settling(self):
+        self.assertEqual(self.m._startup_configured_member_count(), 6)
+        self.m.hass.config_entries.async_entries.assert_called_with(DOMAIN)
+        await self.tick(STARTUP_COHORT_SETTLE_SECONDS - 0.1)
+        self.m._start_ffmpeg_locked.assert_not_awaited()
+        await self.tick(STARTUP_COHORT_SETTLE_SECONDS)
+        self.m._start_ffmpeg_locked.assert_awaited_once()
+        self.assertIsNone(self.m._startup_restore_fallback_reason)
+        self.assertFalse(self.m._startup_restore_pending)
+
+    async def test_missing_router_still_has_startup_window(self):
+        self.entries.append(NS(data={CONF_ZIGBEE_ROLE: "router"}, disabled_by=None))
+        await self.tick(29.9)
+        self.m._start_ffmpeg_locked.assert_not_awaited()
+        await self.tick(30)
+        self.m._start_ffmpeg_locked.assert_awaited_once()
+        self.assertIn("membership_not_settled", self.m._startup_restore_fallback_reason)
+
+    async def test_disabled_entry_is_skipped_but_unknown_role_still_counts(self):
+        self.entries.append(NS(data={}, disabled_by="user"))
+        self.assertEqual(self.m._startup_configured_member_count(), 6)
+        self.entries[-1].disabled_by = None
+        await self.tick(3)
+        self.m._start_ffmpeg_locked.assert_not_awaited()
+        self.entries[-1].data[CONF_ZIGBEE_ROLE] = "coordinator"
+        await self.tick(4)
+        self.m._start_ffmpeg_locked.assert_awaited_once()
+
+    async def test_selected_router_must_be_online(self):
+        self.m._member_online = lambda member: member.entry_id != 2
+        await self.tick(3)
+        self.m._start_ffmpeg_locked.assert_not_awaited()
+        self.m._member_online = lambda member: True
+        await self.tick(4)
+        self.m._start_ffmpeg_locked.assert_awaited_once()
+
 
 class Buffer(unittest.IsolatedAsyncioTestCase):
     async def test_real_broadcast(self):

@@ -2,6 +2,12 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## Version 0.37.43 · Restoring radio playback after a Home Assistant restart
+
+The audio group now excludes dedicated Zigbee coordinators when counting expected audio routers. Once the selection settles and all selected players are ready, playback can start. The 30-second fallback remains available for missing routers.
+
+[Release and downloads](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.43) · [Diagnostics and rollback (RO)](docs/RT2_RO.md)
+
 ## Version 0.37.42 · RT2 buffer estimates
 
 Home Assistant checks each hub more frequently and accounts for when the receiver sampled its audio buffer. Capacity stays at five seconds. The group exposes the age of each confirmed sample in `rt2_sample_age_ms`.
