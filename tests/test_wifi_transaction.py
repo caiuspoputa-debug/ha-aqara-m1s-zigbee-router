@@ -73,8 +73,12 @@ setprop() {
     printf %s "$2" > "props/$1"
 }
 sync() { :; }
-sleep() { if [ -n "$child" ]; then command sleep 0.05; fi; }
+sleep() {
+    if [ "$1" = 5 ] && [ "$FAIL" = late_loss ]; then echo 0 > id; fi
+    if [ -n "$child" ]; then command sleep 0.05; fi
+}
 ps() { :; }
+pidof() { echo 4711; }
 ifconfig() {
     if [ "$2" = 0.0.0.0 ]; then : > ip; return 0; fi
     echo "inet addr:$(cat ip) Mask:255.255.255.0"
@@ -91,7 +95,7 @@ udhcpc() {
     [ "$1" = -i ] && [ "$2" = wlan0 ] && [ "$3" = -s ] &&
         [ -x "$4" ] && [ "$5" = -n ] && [ "$6" = -q ] || return 1
     printf '%s\n' "$4" >> dhcp_calls
-    if [ "$(cat id)" = 0 ]; then echo 192.0.2.42 > ip; echo 192.0.2.1 > gw; return; fi
+    if [ "$(cat id)" = 0 ]; then echo 192.0.2.42 > ip; echo 192.0.2.1 > gw; return 0; fi
     case "$FAIL" in
       dhcp) return 1;;
       missing) return 0;;
@@ -102,26 +106,57 @@ udhcpc() {
     echo 198.51.100.180 > ip
     echo 198.51.100.1 > gw
 }
-mbasis_cli() { echo 0 > id; }
-wpa_cli() {
-    shift 2
-    case "$1" in
-        status)
-            i=$(cat id)
-            if [ "$i" = 0 ]; then echo 'ssid=Test vechi'
-            elif [ "$FAIL" = wrongssid ]; then echo 'ssid=Somewhere else'
-            else echo 'ssid=Test nou'; fi
-            echo "id=$i"
-            if [ "$i" = 1 ] && [ "$FAIL" = badpass ]; then echo wpa_state=SCANNING
-            else echo wpa_state=COMPLETED; fi;;
-        add_network) echo 1;;
-        set_network)
-            if [ "$FAIL" = setup ]; then echo FAIL; return; fi
-            printf %s "$4" > "set_$3"; echo OK;;
-        select_network) echo "$2" > id; echo OK;;
-        remove_network) echo OK;;
-        *) return 1;;
+mbasis_cli() {
+    [ "$#" = 7 ] && [ "$1" = -nwk ] && [ "$2" = -c ] && [ "$3" = wlan0 ] &&
+        [ "$4" = "02:00:00:00:00:42" ] && [ "$7" = 0 ] || return 1
+    [ "$(getprop persist.app.wifi_ssid)" = "$5" ] &&
+        [ "$(getprop persist.app.wifi_passphrase)" = "$6" ] || return 1
+    printf '%s\n' "$5" >> native_calls
+    if [ "$5" = "Test vechi" ]; then
+        [ "$FAIL" != restore_failed ] || return 1
+        echo 0 > id
+        echo 192.0.2.121 > ip
+        echo 192.0.2.1 > gw
+        return 0
+    fi
+    [ "$FAIL" != setup ] || return 1
+    grep -q '^MODE=dhcp$' data/m1s_network/network.conf || return 1
+    [ "$(cat data/m1s_wifi/safe/ssid)" = "Test vechi" ] || return 1
+    [ "$(cat data/m1s_wifi/safe/pass)" = "old-secret" ] || return 1
+    [ -s data/m1s_network/wifi-rescue-v1/armed ] || return 1
+    printf %s "$6" > set_psk
+    echo 1 > id
+    case "$FAIL" in
+      no_ack) echo 198.51.100.180 > ip; echo 198.51.100.1 > gw; return 1;;
+      lost_props)
+        setprop persist.app.wifi_ssid 'Test vechi' || return 1
+        echo 198.51.100.180 > ip; echo 198.51.100.1 > gw;;
+      reload)
+        # Native supplicant replacement. Only the property store survives.
+        getprop persist.app.wifi_ssid > reloaded_ssid
+        getprop persist.app.wifi_passphrase > reloaded_pass
+        echo 198.51.100.180 > ip; echo 198.51.100.1 > gw;;
+      old_again)
+        echo 0 > id; echo 192.0.2.121 > ip; echo 192.0.2.1 > gw;;
+      restore_failed) echo 0 > ip;;
+      late_loss) echo 198.51.100.180 > ip; echo 198.51.100.1 > gw;;
     esac
+    return 0
+}
+wpa_cli() {
+    [ "$1" = -i ] && [ "$2" = wlan0 ] && [ "$3" = status ] || return 1
+    i=$(cat id)
+    if [ "$i" = 0 ]; then echo 'ssid=Test vechi'
+    elif [ "$FAIL" = wrongssid ]; then echo 'ssid=Somewhere else'
+    elif [ "$FAIL" = reload ]; then
+        if [ ! -e socket_recreated ]; then touch socket_recreated; return 1; fi
+        echo "ssid=$(cat reloaded_ssid)"
+    else echo 'ssid=Test nou'; fi
+    # ID 0 is reused for different SSIDs after a native restart.
+    echo "id=0"
+    if [ "$i" = 1 ] && { [ "$FAIL" = badpass ] || [ "$FAIL" = restore_failed ]; }; then
+        echo wpa_state=SCANNING
+    else echo wpa_state=COMPLETED; fi
 }
 """
 
@@ -161,6 +196,8 @@ class WifiTest(unittest.TestCase):
         write(self.root / "gw", "192.0.2.1")
         write(self.root / "id", "0")
         write(self.root / "mac", MAC)
+        write(self.root / "props/persist.sys.wlan_mac", MAC)
+        write(self.root / "props/persist.sys.wlan_name", "wlan0")
         write(self.ssid, OLD)
         write(self.password, "old-secret")
         write(self.root / "props/persist.app.cloud_provisioned", "true")
@@ -180,7 +217,7 @@ class WifiTest(unittest.TestCase):
                          hashlib.md5(MANAGER.encode()).hexdigest()))
 
     def run_sh(self, *args, fail="", ok=True):
-        p = subprocess.run(shell_command(*args), cwd=self.root, timeout=25,
+        p = subprocess.run(shell_command(*args), cwd=self.root, timeout=60,
                            capture_output=True, text=True, env=dict(os.environ, FAIL=fail))
         if ok:
             self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
@@ -232,13 +269,13 @@ class WifiTest(unittest.TestCase):
         write(self.root / "id", "0")
         self.run_sh("data/scripts/post_init.sh")
 
-    def assertOld(self, conf=OLD_CONF):
+    def assertOld(self, conf=OLD_CONF, ip="192.0.2.42"):
         self.assertEqual(self.ssid.read_text(), OLD)
         self.assertEqual(self.password.read_text(), "old-secret")
         self.assertEqual((self.safe / "ssid").read_text(), OLD)
         self.assertEqual((self.safe / "pass").read_text(), "old-secret")
         self.assertEqual(self.conf.read_text(), conf)
-        self.assertEqual((self.root / "ip").read_text().strip(), "192.0.2.42")
+        self.assertEqual((self.root / "ip").read_text().strip(), ip)
 
     def test_confirm_new_network_then_boot(self):
         p = self.launch()
@@ -250,7 +287,7 @@ class WifiTest(unittest.TestCase):
         self.assertEqual(self.password.read_text(), PASS)
         self.assertEqual((self.safe / "ssid").read_text(), NEW)
         self.assertEqual((self.safe / "pass").read_text(), PASS)
-        self.assertEqual((self.root / "set_psk").read_text(), '"' + PASS + '"')
+        self.assertEqual((self.root / "set_psk").read_text(), PASS)
         self.assertIn("MODE=dhcp", self.conf.read_text())
         self.assertFalse(self.armed.exists())
         self.assertFalse(self.trial.exists())
@@ -273,14 +310,74 @@ class WifiTest(unittest.TestCase):
         self.assertFalse(self.lock.exists())
         self.assertEqual(self.result.read_text().strip(), "confirmed 198.51.100.180")
 
+    def test_native_reload_reuses_id_and_lease(self):
+        p = self.launch(fail="reload")
+        self.assertEqual(p.returncode, 0, (p.stderr, self.result.read_text()))
+        self.assertEqual(self.result.read_text().strip(), "confirmed 198.51.100.180")
+        self.assertEqual((self.root / "reloaded_ssid").read_text(), NEW)
+        self.assertEqual((self.root / "reloaded_pass").read_text(), PASS)
+        self.assertEqual((self.root / "native_calls").read_text().splitlines(), [NEW])
+        self.assertFalse((self.root / "dhcp_calls").exists())
+        self.assertFalse(self.armed.exists())
+        steps = (self.root / "tmp/m1s_wifi_steps").read_text()
+        self.assertTrue(steps.endswith("confirmed\n"))
+        self.assertNotIn(PASS, steps)
+        self.assertNotIn(NEW, steps)
+        self.reboot()
+        self.assertEqual((self.root / "boot_ssid").read_text(), NEW)
+        self.assertIn("MODE=dhcp", self.conf.read_text())
+
+    def test_lost_native_ack_with_verified_association(self):
+        p = self.launch(fail="no_ack")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("native_no_ack", (self.root / "tmp/m1s_wifi_steps").read_text())
+        self.assertEqual(self.result.read_text().strip(), "confirmed 198.51.100.180")
+        self.assertEqual((self.root / "native_calls").read_text().splitlines(), [NEW])
+
+    def test_native_network_reverts_before_or_after_dhcp(self):
+        for fault in ("old_again", "late_loss", "lost_props"):
+            with self.subTest(fault=fault):
+                p = self.launch(fail=fault)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(self.result.read_text().strip(), "restored")
+                self.assertOld()
+                self.assertFalse(self.armed.exists())
+                self.assertEqual((self.root / "native_calls").read_text().splitlines()[-2:],
+                                 [NEW, OLD])
+                self.assertFalse((self.root / "dhcp_calls").exists())
+
+                steps = (self.root / "tmp/m1s_wifi_steps").read_text()
+                self.assertIn("failed state=COMPLETED profile=0 pid=4711", steps)
+                for secret in (PASS, "old-secret", OLD, NEW):
+                    self.assertNotIn(secret, steps)
+
+    def test_old_profile_survives_failed_native_recovery(self):
+        self.launch(fail="restore_failed")
+        self.assertTrue(self.armed.exists())
+        self.assertEqual(self.result.read_text().strip(), "restore_pending_boot")
+        self.reboot()
+        self.assertOld()
+        self.assertFalse(self.armed.exists())
+
+    def test_refuse_ambiguous_ssid_or_wrong_interface(self):
+        write(self.root / "props/persist.sys.wlan_name", "wlan1")
+        self.assertIn("M1S_WIFI_NATIVE", self.prepare().stdout)
+        write(self.root / "props/persist.sys.wlan_name", "wlan0")
+        with patch.object(sys.modules[__name__], "NEW", OLD):
+            self.assertIn("M1S_WIFI_SAME_SSID", self.prepare().stdout)
+        self.assertFalse((self.root / "native_calls").exists())
+        self.assertFalse(self.armed.exists())
+        self.assertOld()
+
     def test_restore_dhcp_mode(self):
         self.initial_conf = OLD_CONF.replace("MODE=static", "MODE=dhcp").replace(
             "STATIC_IP=192.0.2.42", "STATIC_IP=").replace("GATEWAY=192.0.2.1", "GATEWAY=")
         write(self.conf, self.initial_conf)
         self.launch(fail="gateway")
         self.assertEqual((self.root / "dhcp_calls").read_text().splitlines(),
-                         ["./etc/udhcp/simple.script"] * 2)
-        self.assertOld(self.initial_conf)
+                         ["./etc/udhcp/simple.script"])
+        self.assertEqual((self.root / "ip").read_text().strip(), "192.0.2.121")
+        self.assertOld(self.initial_conf, ip="192.0.2.121")
         self.assertFalse(self.armed.exists())
         self.assertEqual(self.result.read_text().strip(), "restored")
 
@@ -350,8 +447,30 @@ class WifiTest(unittest.TestCase):
                 self.assertEqual(self.post.with_name("post_init.sh.before-wifi-v1").read_text(),
                                  self.map(POST))
 
+    def test_upgrade_v44_hook_and_power_cut_before_commit(self):
+        hook = """if [ -f /data/m1s_network/wifi-rescue-v1/armed ]; then /bin/sh /data/m1s_network/wifi-rescue-v1/run boot >/tmp/m1s_wifi_boot.log 2>&1; fi"""
+        original = self.map(POST)
+        previous = self.map(POST.replace("#!/bin/sh", "#!/bin/sh\n" + hook))
+        write(self.post, previous)
+        backup = self.post.with_name("post_init.sh.before-wifi-v1")
+        write(backup, original)
+        write(self.armed.parent / "run", "#!/bin/sh\nexit 1\n")
+        p = self.launch(cut="phase validated")
+        self.assertEqual(p.returncode, 92, p.stderr)
+        self.assertTrue(self.armed.exists())
+        self.assertEqual(self.post.read_text(), previous)
+        self.assertEqual(backup.read_text(), original)
+        self.assertEqual((self.safe / "ssid").read_text(), NEW)
+        self.assertEqual(self.password.read_text(), PASS)
+        self.assertIn("MODE=dhcp", self.conf.read_text())
+        self.reboot()
+        self.assertOld()
+        self.assertFalse(self.armed.exists())
+        self.assertEqual(self.result.read_text().strip(), "restored_at_boot")
+
     def test_power_loss(self):
-        for cut in ('changed=yes', 'dhcp || return 1', 'sleep 5',
+        for cut in ('changed=yes', 'phase association', 'phase stability', 'sleep 5',
+                    'phase native_connect', 'phase address_gateway', 'phase commit',
                     '"$mgr" wifi-prepare >/dev/null && [ "$(field MODE)" = dhcp ] &&',
                     'prop persist.app.wifi_ssid "$(cat "$1/ssid")" &&',
                     'replace_file "$1/ssid" "$safe/ssid" &&'):
@@ -374,7 +493,7 @@ class WifiTest(unittest.TestCase):
         write(self.conf, "MODE=dhcp\n")
         run = self.armed.parent / "run"
         text = run.read_text()
-        write(run, text.replace('replace_file "$pending/network.conf" "$conf" && persist "$pending"',
+        write(run, text.replace('replace_file "$pending/network.conf" "$conf" &&',
                                 'replace_file "$pending/network.conf" "$conf"; exit 92'))
         self.reboot()
         self.assertTrue(self.armed.exists())
@@ -394,8 +513,8 @@ class TransportTests(unittest.TestCase):
                     return command
                 if response == "busy":
                     return "M1S_WIFI_BUSY"
-                if response == "dhcp":
-                    return "M1S_WIFI_DHCP"
+                if response in ("dhcp", "same_ssid", "native"):
+                    return "M1S_WIFI_" + response.upper()
                 return "M1S_WIFI_READY_" + TOKEN
             if " start " in command:
                 if response == "timeout":
@@ -409,6 +528,8 @@ class TransportTests(unittest.TestCase):
 
     def test_start_is_not_replayed(self):
         for response, code in (("echo", "wifi_change_failed"), ("busy", "network_manager_busy"),
+                               ("same_ssid", "wifi_same_ssid"),
+                               ("native", "wifi_native_unavailable"),
                                ("dhcp", "wifi_dhcp_unavailable"), ("timeout", "wifi_uncertain")):
             with self.subTest(response=response):
                 with self.assertRaises(client.NetworkChangeError) as error:
@@ -423,9 +544,11 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn("wifi-prepare", cmds)
         self.assertLess(max(map(len, cmds.splitlines())), 512)
         with tempfile.TemporaryDirectory() as tmp:
-            p = subprocess.run(shell_command("-c", "\n".join(self.commands[:-2])
-                               + '\nprintf %s "$m1s_part" | base64 -d'), cwd=tmp,
-                               capture_output=True, timeout=10)
+            # Git Bash truncates a large -c argument on Windows. The hub
+            # receives short lines over a stream, so emulate that exact input.
+            payload = "\n".join(self.commands[:-2]) + '\nprintf %s "$m1s_part" | base64 -d\n'
+            p = subprocess.run(shell_command("-s"), input=payload.encode(), cwd=tmp,
+                               capture_output=True, timeout=10, check=True)
             self.assertEqual(p.stdout, (ROOT / "wifi_transaction.sh").read_text().encode())
         for bad in ("", "a" * 33, "a\nb", "a\rb", "a\x00b"):
             with self.assertRaises(ValueError):

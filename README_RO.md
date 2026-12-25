@@ -2,9 +2,9 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
-## 0.37.44 · Schimbare Wi-Fi cu revenire automată
+## 0.37.45 · Conectare Wi-Fi nativă Aqara
 
-[Versiunea 0.37.44](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44) păstrează modificările audio din 0.37.43. Pe un hub real au trecut verificările de citire. Schimbarea rețelei și întreruperile de alimentare au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
+Hubul salvează rețeaua și configurația IPv4 înainte de conectarea prin clientul nativ Aqara. Recuperarea rămâne activă până la verificarea SSID-ului, a adresei DHCP și a gateway-ului. Întreruperile de alimentare și repornirea serviciului Wi-Fi au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
 
 ## Versiunea 0.37.43 · Reluarea radioului după repornirea Home Assistant
 
@@ -164,9 +164,9 @@ Ceasul comun de 35 ms, blocurile de 105 ms, istoria PCM, preumplerea, bufferele,
    pachetul și copiază folderul `custom_components/aqara_m1s_zigbee_router` în
    `/config/custom_components/aqara_m1s_zigbee_router`, înlocuind fișierele vechi.
    Nu crea încă un folder `custom_components` în interiorul celui existent.
-2. Repornește Home Assistant pentru încărcarea **0.37.44**. Reîncărcarea YAML
+2. Repornește Home Assistant pentru încărcarea **0.37.45**. Reîncărcarea YAML
    singură nu încarcă noul cod al integrării.
-3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.44` și
+3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.45` și
    dacă Home Assistant încarcă integrarea fără erori.
 
 Păstrează intrările integrării, identitatea huburilor și dispozitivele Zigbee
@@ -286,7 +286,7 @@ Pentru Routere, Media Player individual și grupul comun M1S Media Group, contro
 
 ## Administrarea rețelei
 
-Fluxul de configurare acceptă DHCP, adresă IPv4 statică în subnetul curent și testarea unei alte rețele Wi-Fi. Hubul verifică noul profil în memorie și păstrează o copie a configurației anterioare până la confirmarea locală. După succes folosește DHCP. Identifică noua adresă după MAC. Parola Wi-Fi nu se salvează în Home Assistant.
+Fluxul de configurare acceptă DHCP, IPv4 static în subnetul curent și conectarea nativă Aqara la alt SSID. După succes, identifică noul IP primit prin DHCP după MAC. La eșec sau întrerupere înainte de confirmare, hubul revine la rețeaua inițială și IP-ul static vechi sau la modul DHCP. Home Assistant nu salvează parola Wi-Fi.
 
 ## Servicii disponibile
 

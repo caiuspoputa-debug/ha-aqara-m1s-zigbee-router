@@ -89,7 +89,7 @@
       },
       "change_wifi": {
         "title": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
-        "description": "The hub saves its Wi-Fi and IP settings, then tests the new WPA2 network using DHCP. A failed trial or power loss before confirmation restores the previous settings. Keep the old network available. First use adds a recovery step to the hub boot script. Home Assistant does not store the password.",
+        "description": "Choose a different SSID with WPA2 and DHCP. Keep both networks available. The hub backs up its settings before using Aqara's native Wi-Fi connection. Failure or power loss before confirmation restores the previous network and static IP or DHCP mode. First use adds recovery to the hub boot script. Home Assistant does not store the password.",
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
@@ -156,7 +156,9 @@
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
       "wifi_invalid": "Enter a 1–32 byte SSID and an 8–63 byte WPA2 passphrase without line breaks.",
       "wifi_change_failed": "The hub did not confirm preparation. Check Telnet and free space. The integration did not authorize disconnection.",
-      "wifi_unsupported": "The hub cannot run the temporary test. Check its IPv4 manager, Wi-Fi module and wpa_cli access. The old network is unchanged.",
+      "wifi_unsupported": "Native Aqara Wi-Fi requires a compatible IPv4 manager, Wi-Fi module, mbasis_cli and wpa_cli. The current network was preserved.",
+      "wifi_same_ssid": "Choose a different SSID. On the same SSID the hub cannot verify that the new key was used.",
+      "wifi_native_unavailable": "The Aqara interface or MAC does not match wlan0. The Wi-Fi change was blocked.",
       "wifi_backup_unsafe": "The current Wi-Fi, IP settings, gateway or rollback copy could not be verified. The change was blocked.",
       "wifi_boot_failed": "Boot recovery could not be verified. The Wi-Fi change was blocked.",
       "wifi_dhcp_unavailable": "No compatible DHCP script is available to apply the IP address and gateway. The current network was preserved.",

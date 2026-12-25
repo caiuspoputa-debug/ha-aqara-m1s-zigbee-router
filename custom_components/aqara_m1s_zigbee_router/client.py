@@ -647,6 +647,8 @@ class AqaraM1SClient:
                     ("UNSAFE", "wifi_backup_unsafe"),
                     ("BOOT", "wifi_boot_failed"),
                     ("DHCP", "wifi_dhcp_unavailable"),
+                    ("SAME_SSID", "wifi_same_ssid"),
+                    ("NATIVE", "wifi_native_unavailable"),
                     ("WORKER", "wifi_worker_failed"),
                 ):
                     if f"M1S_WIFI_{code}" in answers:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# HA Wi-Fi transaction for the M1S Gen 1 /24 manager. No Wi-Fi commands
+# Native Aqara STA transaction for M1S Gen 1 /24. No Wi-Fi commands
 # during boot recovery: the original stock boot brings up the restored STA.
 umask 077
 export LC_ALL=C
@@ -30,15 +30,25 @@ prop() {
     [ "$(getprop "$1")" = "$2" ] || setprop "$1" "$2" || return 1
     [ "$(getprop "$1")" = "$2" ]
 }
-persist() {
+# Before calling the native client, make a supplicant restart load the
+# intended network. Keep the last known good files until final validation.
+stage_properties() {
     prop persist.app.wifi_ssid "$(cat "$1/ssid")" &&
-        prop persist.app.wifi_passphrase "$(cat "$1/pass")" &&
-        replace_file "$1/ssid" "$safe/ssid" && replace_file "$1/pass" "$safe/pass" &&
-        sync
+        prop persist.app.wifi_passphrase "$(cat "$1/pass")" && sync
+}
+properties_match() {
+    [ "$(getprop persist.app.wifi_ssid)" = "$(cat "$1/ssid")" ] &&
+        [ "$(getprop persist.app.wifi_passphrase)" = "$(cat "$1/pass")" ]
+}
+save_profile() {
+    replace_file "$1/ssid" "$safe/ssid" && replace_file "$1/pass" "$safe/pass" &&
+        sync && equal_files "$1/ssid" "$safe/ssid" && equal_files "$1/pass" "$safe/pass"
 }
 restore_files() {
     verify_snapshot || return 1
-    replace_file "$pending/network.conf" "$conf" && persist "$pending"
+    replace_file "$pending/network.conf" "$conf" &&
+        stage_properties "$pending" && save_profile "$pending" &&
+        properties_match "$pending" && equal_files "$pending/network.conf" "$conf"
 }
 verify_snapshot() {
     # Some BusyBox builds have md5sum without the -c option.
@@ -54,7 +64,7 @@ disarm() {
 }
 boot_restore() {
     [ -f "$pending/armed" ] || return 0
-    for attempt in 1 2 3 4 5; do
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if restore_files && disarm; then
             echo restored_at_boot > "$result"
             return 0
@@ -69,7 +79,6 @@ ip_now() { ifconfig wlan0 | sed -n 's/.*inet addr:\([^ ]*\).*/\1/p' | head -n 1;
 gw_now() { route -n | awk '$1=="0.0.0.0" && $8=="wlan0" {print $2; exit}'; }
 field() { sed -n "s/^$1=//p" "$conf"; }
 wifi() { wpa_cli -i wlan0 "$@" 2>/dev/null; }
-wifi_ok() { [ "$(wifi "$@")" = OK ]; }
 # wpa_supplicant status uses printf_encode on non-printable SSID bytes.
 ssid_text() {
     printf %s "$1" | awk 'BEGIN{for(i=1;i<256;i++) n[sprintf("%c",i)]=i}
@@ -78,17 +87,18 @@ ssid_text() {
        else if(n[c]<32 || n[c]>126) printf "\\x%02x", n[c]
        else printf "%s", c}}'
 }
+# Aqara may replace wpa_supplicant and reuse id 0. Check the actual
+# association; never use the pre-restart network number as identity.
 associated() {
-    [ -n "$1" ] && [ -n "$2" ] || return 1
+    [ -n "$1" ] || return 1
     status=$(wifi status) || return 1
     [ "$(printf '%s\n' "$status" | sed -n 's/^wpa_state=//p')" = COMPLETED ] &&
-        [ "$(printf '%s\n' "$status" | sed -n 's/^ssid=//p')" = "$1" ] &&
-        [ "$(printf '%s\n' "$status" | sed -n 's/^id=//p')" = "$2" ]
+        [ "$(printf '%s\n' "$status" | sed -n 's/^ssid=//p')" = "$1" ]
 }
 wait_link() {
     tries=0
-    while [ "$tries" -lt "$3" ]; do
-        associated "$1" "$2" && return 0
+    while [ "$tries" -lt "$2" ]; do
+        associated "$1" && return 0
         sleep 1
         tries=$((tries+1))
     done
@@ -133,13 +143,13 @@ install_hook() {
 }
 snapshot() {
     mkdir -p "$pending" && chmod 700 "$pending" &&
-        cp "$0" "$pending/run" && equal_files "$0" "$pending/run" &&
+        replace_file "$0" "$pending/run" && /bin/sh -n "$pending/run" &&
         cp "$safe/ssid" "$pending/ssid" && equal_files "$safe/ssid" "$pending/ssid" &&
         cp "$safe/pass" "$pending/pass" && equal_files "$safe/pass" "$pending/pass" &&
         cp "$conf" "$pending/network.conf" && equal_files "$conf" "$pending/network.conf" &&
         (cd "$pending" && md5sum ssid pass network.conf > manifest) && verify_snapshot &&
         sync && printf %s "$token" > "$pending/armed.new" &&
-        mv "$pending/armed.new" "$pending/armed" && sync
+        mv "$pending/armed.new" "$pending/armed" && sync && owns_trial && verify_snapshot
 }
 
 release() {
@@ -156,7 +166,7 @@ dhcp_handler() {
     [ -f "$dhcp_script" ] && [ -x "$dhcp_script" ] && /bin/sh -n "$dhcp_script"
 }
 preflight() {
-    [ ! -f "$pending/armed" ] && [ ! -e /tmp/m1s_network.pending ] &&
+    [ ! -e "$pending/armed" ] && [ ! -e /tmp/m1s_network.pending ] &&
         [ ! -e /data/m1s_wifi/ha_wifi_change.lock ] &&
         [ ! -e /data/m1s_wifi/candidate/ssid ] &&
         [ ! -e /data/m1s_wifi/ap_hold ] || return 2
@@ -175,9 +185,11 @@ preflight() {
         [ -s "$safe/ssid" ] && [ -s "$safe/pass" ] && [ -s "$conf" ] &&
         [ "$(getprop persist.app.wifi_ssid)" = "$(cat "$safe/ssid")" ] &&
         [ "$(getprop persist.app.wifi_passphrase)" = "$(cat "$safe/pass")" ] || return 5
-    old_id=$(wifi status | sed -n 's/^id=//p')
-    case "$old_id" in ''|*[!0-9]*) return 4;; esac
-    label=$(ssid_text "$(cat "$safe/ssid")") && associated "$label" "$old_id" || return 5
+    label=$(ssid_text "$(cat "$safe/ssid")") && associated "$label" || return 5
+    # With the same SSID a connection using the old key could be mistaken
+    # for success and leave an unverified key in persistent storage.
+    [ "$(cat "$trial/ssid")" != "$(cat "$safe/ssid")" ] || return 8
+    native_identity || return 9
     old_ip=$(ip_now)
     old_gw=$(gw_now)
     address_ok "$old_ip" "$old_gw" || return 5
@@ -187,7 +199,7 @@ preflight() {
         dhcp) :;;
         *) return 5;;
     esac
-    printf '%s\n' "$old_id" > "$trial/id" && printf '%s\n' "$old_ip" > "$trial/ip" || return 5
+    printf '%s\n' "$old_ip" > "$trial/ip" && printf '%s\n' "$native_mac" > "$trial/mac" || return 5
     install_hook || return 6
     snapshot || return 5
 }
@@ -208,6 +220,8 @@ prepare() {
             4) echo M1S_WIFI_UNSUPPORTED;;
             6) echo M1S_WIFI_BOOT;;
             7) echo M1S_WIFI_DHCP;;
+            8) echo M1S_WIFI_SAME_SSID;;
+            9) echo M1S_WIFI_NATIVE;;
             *) echo M1S_WIFI_UNSAFE;;
         esac
         return 1
@@ -240,12 +254,8 @@ stop_monitor() {
     rm -f "$monitor"
 }
 clear_lease() {
-    # Never let an existing lease or the old static address count as success.
-    for pid in $(ps w | awk '/[u]dhcpc/ && /wlan0/ {print $1}'); do
-        case "$pid" in ''|*[!0-9]*|0|1) continue;; esac
-        tr '\000' ' ' < "/proc/$pid/cmdline" | grep -q 'udhcpc .*wlan0' && kill "$pid"
-    done
-    sleep 1
+    # Never accept the previous address as proof. Do not terminate any
+    # firmware-owned process or modify a supplicant profile directly.
     ifconfig wlan0 0.0.0.0 up || return 1
     case "$(ip_now)" in ''|0.0.0.0) return 0;; *) return 1;; esac
 }
@@ -266,61 +276,119 @@ bounded() {
     done
     wait "$child"
 }
-dhcp() {
-    clear_lease && bounded 25 udhcpc -i wlan0 -s "$dhcp_script" -n -q -t 4 -T 3 "$@"
+native_identity() {
+    iface=$(getprop persist.sys.wlan_name)
+    [ -z "$iface" ] || [ "$iface" = wlan0 ] || return 1
+    native_mac=$(getprop persist.sys.wlan_mac)
+    physical=$(cat /sys/class/net/wlan0/address) || return 1
+    [ -n "$native_mac" ] || native_mac=$physical
+    [ -n "$physical" ] && [ "$(printf %s "$native_mac" | tr 'A-F' 'a-f' | tr -d ':-')" = "$(printf %s "$physical" | tr -d ':-')" ]
 }
-verify_lease() {
-    associated "$new_label" "$new_id" && [ "$(ip_now)" = "$lease" ] &&
-        [ "$(gw_now)" = "$gateway" ] && address_ok "$lease" "$gateway"
+native_connect() {
+    # Same argument order as Aqara wifi_start.sh / wifi_apply_candidate.real.sh.
+    # No shell expansion of the SSID or key and no native output in the log.
+    bounded 18 mbasis_cli -nwk -c wlan0 "$(cat "$trial/mac")" \
+        "$(cat "$1/ssid")" "$(cat "$1/pass")" 0
 }
-try_wifi() {
-    dhcp_handler || return 1
-    # add_network creates a disabled, RAM-only profile. Never save_config.
-    new_id=$(wifi add_network) || return 1
-    case "$new_id" in ''|*[!0-9]*) new_id=''; return 1;; esac
-    [ "$new_id" != "$old_id" ] || { new_id=''; return 1; }
-    wifi_ok set_network "$new_id" ssid "\"$(cat "$trial/ssid")\"" &&
-        wifi_ok set_network "$new_id" key_mgmt WPA-PSK &&
-        wifi_ok set_network "$new_id" psk "\"$(cat "$trial/pass")\"" &&
-        wifi_ok set_network "$new_id" scan_ssid 1 || return 1
-    associated "$old_label" "$old_id" && verify_snapshot &&
-        equal_files "$conf" "$pending/network.conf" || return 1
-    stop_monitor || return 1
-    changed=yes
-    wifi_ok select_network "$new_id" && wait_link "$new_label" "$new_id" 35 || return 1
-    dhcp || return 1
+lease_ready() {
     lease=$(ip_now)
     gateway=$(gw_now)
-    verify_lease || return 1
+    case "$lease" in ''|0.0.0.0) return 1;; esac
+    [ -n "$gateway" ] && associated "$1" && address_ok "$lease" "$gateway"
+}
+obtain_lease() {
+    # Let the native service complete its DHCP handshake first. During
+    # the trial require explicit renewal if an old address reappears.
+    n=0
+    while [ "$n" -lt 10 ]; do
+        if lease_ready "$1"; then
+            if [ "$2" = restore ] || [ "$lease" != "$(cat "$trial/ip")" ]; then
+                return 0
+            fi
+            break
+        fi
+        n=$((n+1))
+        sleep 1
+    done
+    associated "$1" || return 1
+    if ps w | awk '/[u]dhcpc/ && /wlan0/ {seen=1} END{exit !seen}'; then
+        return 1
+    fi
+    dhcp_handler && clear_lease || return 1
+    if [ "$2" = restore ]; then
+        bounded 25 udhcpc -i wlan0 -s "$dhcp_script" -n -q -t 4 -T 3 -r "$(cat "$trial/ip")" || return 1
+    else
+        bounded 25 udhcpc -i wlan0 -s "$dhcp_script" -n -q -t 4 -T 3 || return 1
+    fi
+    lease_ready "$1"
+}
+verify_lease() {
+    associated "$new_label" && [ "$(ip_now)" = "$lease" ] &&
+        [ "$(gw_now)" = "$gateway" ] && address_ok "$lease" "$gateway" &&
+        [ "$(field MODE)" = dhcp ] && properties_match "$trial"
+}
+phase() {
+    # No credentials or SSIDs. Preserve the old result format for readers.
+    printf '%s\n' "$1" >> /tmp/m1s_wifi_steps
+}
+try_wifi() {
+    phase precheck
+    owns_trial && verify_snapshot && native_identity &&
+        [ "$native_mac" = "$(cat "$trial/mac")" ] &&
+        associated "$old_label" && properties_match "$pending" &&
+        equal_files "$conf" "$pending/network.conf" &&
+        equal_files "$safe/ssid" "$pending/ssid" && equal_files "$safe/pass" "$pending/pass" &&
+        [ "$(ip_now)" = "$(cat "$trial/ip")" ] && dhcp_handler || return 1
+    phase prepare_ipv4
+    stop_monitor || return 1
+    changed=yes
+    "$mgr" wifi-prepare >/dev/null && [ "$(field MODE)" = dhcp ] &&
+        [ "$(field BUTTON_TOPIC_ID)" = "$(sed -n 's/^BUTTON_TOPIC_ID=//p' "$pending/network.conf")" ] || return 1
+    phase stage_native
+    stage_properties "$trial" && properties_match "$trial" || return 1
+    phase native_connect
+    clear_lease || return 1
+    # The firmware can recreate the socket before the CLI returns. Treat
+    # only a verified association, lease and stable gateway as success.
+    native_connect "$trial" || phase native_no_ack
+    phase association
+    wait_link "$new_label" 45 || return 1
+    phase address_gateway
+    obtain_lease "$new_label" trial && verify_lease || return 1
+    phase stability
     sleep 5
     verify_lease || return 1
-
-    # Only now can any of the original persistent settings change. The boot
-    # marker covers every individual write, including the final connectivity check.
-    "$mgr" wifi-prepare >/dev/null && [ "$(field MODE)" = dhcp ] &&
-        persist "$trial" && verify_lease && disarm
+    phase commit
+    save_profile "$trial" && verify_lease && owns_trial || return 1
+    phase validated
+    disarm
 }
 rollback() {
+    phase restore_files
     restore_files || return 1
     if [ "$changed" = yes ]; then
-        wifi_ok select_network "$old_id" || true
-        [ -z "$new_id" ] || wifi_ok remove_network "$new_id" || true
-        if ! wait_link "$old_label" "$old_id" 12; then
-            bounded 18 mbasis_cli -nwk -c wlan0 "$(getprop persist.sys.wlan_mac)" \
-                "$(cat "$pending/ssid")" "$(cat "$pending/pass")" 0 || true
-            old_id=$(wifi status | sed -n 's/^id=//p')
-        fi
+        phase restore_native
+        # Always cancel a pending native request, even if the previous
+        # SSID is still visible. The observed association is authoritative.
+        # Do not mistake a lease from the trial for a restored DHCP lease.
+        if [ "$(field MODE)" = dhcp ]; then clear_lease || return 1; fi
+        native_connect "$pending" || phase restore_native_no_ack
+        wait_link "$old_label" 40 || return 1
+        phase restore_ipv4
         if [ "$(field MODE)" = static ]; then
+            # Stock DHCP may finish a few seconds after the association.
+            sleep 3
             "$mgr" _activate-static || return 1
-            [ "$(ip_now)" = "$(cat "$trial/ip")" ] || return 1
+            sleep 3
+            [ "$(ip_now)" = "$(cat "$trial/ip")" ] &&
+                [ "$(gw_now)" = "$(field GATEWAY)" ] || return 1
         else
-            dhcp -r "$(cat "$trial/ip")" || return 1
+            obtain_lease "$old_label" restore || return 1
         fi
-        wait_link "$old_label" "$old_id" 15 && address_ok "$(ip_now)" "$(gw_now)" || return 1
-    elif [ -n "$new_id" ]; then
-        wifi_ok remove_network "$new_id" || true
+        associated "$old_label" && address_ok "$(ip_now)" "$(gw_now)" &&
+            properties_match "$pending" && equal_files "$conf" "$pending/network.conf" || return 1
     fi
-    disarm
+    owns_trial && disarm
 }
 owns_trial() {
     [ -f "$pending/armed" ] && [ "$(cat "$pending/armed")" = "$token" ]
@@ -328,9 +396,20 @@ owns_trial() {
 worker_cleanup() {
     trap - 0 1 2 3 15
     if owns_trial; then
+        if [ "$changed" = yes ]; then
+            # Only numeric PID/profile and a state from the allow-list.
+            # Do not log unsolicited strings from the radio.
+            radio=$(wifi status)
+            wstate=$(printf '%s\n' "$radio" | sed -n 's/^wpa_state=\([A-Z_]*\)$/\1/p')
+            profile=$(printf '%s\n' "$radio" | sed -n 's/^id=\([0-9]*\)$/\1/p')
+            supplicant=$(pidof wpa_supplicant 2>/dev/null | tr -cd '0-9 ')
+            phase "failed state=$wstate profile=$profile pid=$supplicant"
+        fi
         if rollback; then
+            phase restored
             echo restored > "$result"
         else
+            phase restore_pending_boot
             echo restore_pending_boot > "$result"
         fi
     fi
@@ -340,11 +419,9 @@ worker_cleanup() {
 worker() {
     owns_trial || return 1
     changed=no
-    new_id=''
     trap worker_cleanup 0
     trap 'exit 1' 2 3 15
     trap '' 1
-    old_id=$(cat "$trial/id")
     old_label=$(ssid_text "$(cat "$pending/ssid")") || return 1
     new_label=$(ssid_text "$(cat "$trial/ssid")") || return 1
     [ -n "$old_label" ] && [ -n "$new_label" ] || return 1
@@ -352,9 +429,11 @@ worker() {
     n=0
     while [ "$n" -lt 30 ]; do
         if [ -f "$lock/go" ] && [ "$(cat "$lock/go")" = "$token" ]; then
+            : > /tmp/m1s_wifi_steps
             echo testing > "$result"
             sleep 3
             owns_trial && try_wifi || return 1
+            phase confirmed
             echo "confirmed $lease" > "$result"
             return 0
         fi

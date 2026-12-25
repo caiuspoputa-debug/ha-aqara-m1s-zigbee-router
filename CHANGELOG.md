@@ -1,3 +1,10 @@
+# 0.37.45 · Conectare Wi-Fi nativă Aqara
+
+- Hubul salvează și verifică profilul anterior și configurația IP înainte să modifice proprietățile persistente sau să ceară conectarea prin `mbasis_cli`.
+- După o repornire a serviciului Wi-Fi, verifică SSID-ul conectat, adresa DHCP, masca și gateway-ul. Păstrează recuperarea de la pornire din 0.37.44, inclusiv pentru întreruperea alimentării în timpul revenirii.
+- Adaugă motive explicite pentru SSID identic și interfață sau MAC incompatibile. Păstrează codul audio, RT2 și Zigbee din 0.37.44.
+- [Teste locale și limitele recuperării](docs/WIFI_RO.md). Schimbarea fizică a rețelei nu a fost testată cu această versiune.
+
 # v0.37.44 — Schimbare Wi-Fi cu revenire automată
 
 - Hubul păstrează profilul Wi-Fi și configurația IP anterioară până la confirmarea rețelei noi. Dacă proba eșuează încearcă revenirea imediată. Dacă se întrerupe alimentarea înainte de confirmare, încearcă restaurarea la pornire.

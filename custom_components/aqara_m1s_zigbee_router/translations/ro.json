@@ -89,7 +89,7 @@
       },
       "change_wifi": {
         "title": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
-        "description": "Hubul salvează rețeaua și configurația IP, apoi testează noul Wi-Fi WPA2 cu DHCP. La eșec sau întreruperea alimentării înainte de confirmare, revine automat la configurația veche. Lasă rețeaua veche pornită. La prima utilizare se adaugă recuperarea în scriptul de pornire. Parola nu se salvează în Home Assistant.",
+        "description": "Alege un SSID diferit, cu WPA2 și DHCP. Păstrează ambele rețele pornite. Hubul salvează configurația veche înainte de a porni conectarea nativă Aqara. La eșec sau întreruperea alimentării înainte de confirmare, revine la rețeaua și IP-ul static anterior sau la modul DHCP. La prima utilizare adaugă recuperarea în scriptul de pornire. Parola nu se salvează în Home Assistant.",
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
@@ -156,7 +156,9 @@
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
       "wifi_invalid": "Introdu un SSID de 1–32 de octeți și o parolă WPA2 de 8–63 de octeți, fără rânduri noi.",
       "wifi_change_failed": "Pregătirea testului Wi-Fi nu a fost confirmată. Verifică Telnet și spațiul liber pe hub. Integrarea nu a autorizat deconectarea.",
-      "wifi_unsupported": "Hubul nu permite testarea temporară. Verifică managerul IPv4, modulul Wi-Fi și accesul la wpa_cli. Rețeaua actuală se păstrează.",
+      "wifi_unsupported": "Lipsesc funcții necesare pentru conectarea nativă Aqara. Verifică managerul IPv4, modulul Wi-Fi, mbasis_cli și wpa_cli. Rețeaua actuală se păstrează.",
+      "wifi_same_ssid": "Alege o rețea cu alt SSID. Pe același SSID hubul nu poate verifica dacă a folosit parola nouă.",
+      "wifi_native_unavailable": "Interfața sau MAC-ul folosit de serviciul Aqara nu corespunde cu wlan0. Schimbarea a fost blocată.",
       "wifi_backup_unsafe": "Hubul nu a putut valida rețeaua actuală, adresa, gateway-ul sau copia de revenire. Schimbarea a fost blocată.",
       "wifi_boot_failed": "Nu s-a putut verifica recuperarea la pornire. Schimbarea Wi-Fi a fost blocată.",
       "wifi_dhcp_unavailable": "Lipsește un script DHCP compatibil pentru aplicarea adresei și a gateway-ului. Hubul a păstrat rețeaua curentă.",

@@ -2,9 +2,9 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
-## 0.37.44 · Wi-Fi change with automatic rollback
+## 0.37.45 · Native Aqara Wi-Fi
 
-This [release](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44) keeps the 0.37.43 audio changes. Read-only checks passed on a physical hub. Network changes and power interruptions were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).
+The hub backs up its previous network and IPv4 configuration before calling the native Aqara client. Recovery remains armed until the requested SSID, DHCP address and gateway pass local validation. Power interruptions and service restarts were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).
 
 ## Version 0.37.43 · Restoring radio playback after a Home Assistant restart
 
@@ -154,9 +154,9 @@ The existing 35 ms clock, 105 ms transport batches, PCM history, prefill, buffer
    and copy its `custom_components/aqara_m1s_zigbee_router` folder to
    `/config/custom_components/aqara_m1s_zigbee_router`, replacing the old component
    files. Do not create a second nested `custom_components` folder.
-2. Restart Home Assistant to load **0.37.44**. A YAML reload alone does not load
+2. Restart Home Assistant to load **0.37.45**. A YAML reload alone does not load
    the new integration code.
-3. Check that the installed component's `manifest.json` reports `0.37.44` and
+3. Check that the installed component's `manifest.json` reports `0.37.45` and
    that Home Assistant loads the integration without errors.
 
 Keep existing integration entries, hub identities and Zigbee pairings; no
@@ -276,7 +276,7 @@ For Routers, the individual Media Player and the shared M1S Media Group, volume 
 
 ## Network management
 
-The configuration flow supports DHCP, static IPv4 on the current subnet and a temporary Wi-Fi trial. The hub retains its previous settings until the new association, lease and local gateway pass verification. On success, find the new DHCP address by MAC. Home Assistant does not store the Wi-Fi password.
+The configuration flow supports DHCP, static IPv4 on the current subnet and a native Aqara Wi-Fi trial with a different SSID. After success, find the new DHCP address by MAC. On failure or power loss before confirmation, the hub restores its original Wi-Fi and static IP or DHCP mode. Home Assistant does not store the Wi-Fi password.
 
 ## Available services
 
