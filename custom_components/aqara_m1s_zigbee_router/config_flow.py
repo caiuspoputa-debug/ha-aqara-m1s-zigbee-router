@@ -38,6 +38,7 @@ from .const import (
     DOMAIN,
 )
 from .client import AqaraM1SClient, NetworkChangeError, RouterMQTTResumeError, SoundStorageError
+from . import wifi_boot_result
 from .device import entry_title_with_host
 from .coordinator_profile import COORDINATOR_OPTIONS
 from .sound_upload import destination_for_filename, read_uploaded_sounds
@@ -225,6 +226,8 @@ class AqaraM1SZigbeeRouterOptionsFlow(
         self._network_task: asyncio.Task | None = None
         self._network_error: str | None = None
         self._network_status_cache: dict[str, str] | None = None
+        self._wifi_watch: asyncio.Task | None = None
+        self._wifi_result: tuple[str, str] | None = None
         self._pending_sound_delete_paths: list[str] = []
 
     @property
@@ -271,7 +274,7 @@ class AqaraM1SZigbeeRouterOptionsFlow(
 
     async def async_step_init(self, user_input=None):
         if self._coordinator_only:
-            return self.async_show_menu(step_id="init", menu_options=[*COORDINATOR_OPTIONS, "z2m_supervision"])
+            return self.async_show_menu(step_id="init", menu_options=[*COORDINATOR_OPTIONS, "wifi_last_boot", "z2m_supervision"])
         menu_options = ["shared_mqtt", "network_address", "change_wifi", "upload_sound"]
         try:
             zigbee_status = await self.hass.async_add_executor_job(
@@ -280,7 +283,7 @@ class AqaraM1SZigbeeRouterOptionsFlow(
         except (OSError, RuntimeError):
             zigbee_status = {"role": "router"}
         if zigbee_status.get("role") == "coordinator":
-            return self.async_show_menu(step_id="init", menu_options=[*COORDINATOR_OPTIONS, "z2m_supervision"])
+            return self.async_show_menu(step_id="init", menu_options=[*COORDINATOR_OPTIONS, "wifi_last_boot", "z2m_supervision"])
         try:
             sounds = await self.hass.async_add_executor_job(
                 self._client.list_sounds
@@ -538,45 +541,99 @@ class AqaraM1SZigbeeRouterOptionsFlow(
 
     async def async_step_change_wifi(self, user_input=None):
         """Safely test and apply a different Wi-Fi network on the hub."""
+        if self._wifi_watch is not None:
+            return await self.async_step_wifi_boot_wait()
         errors = {}
+        coordinator = self._coordinator_only
         if user_input is not None:
+            use_boot = user_input.get("boot_trial", False)
+            gateway = (user_input.get("boot_gateway") or "").strip()
             if not user_input.get("confirm", False):
                 errors["base"] = "wifi_confirmation_required"
+            elif use_boot and not coordinator:
+                errors["base"] = "wifi_boot_role"
+            elif use_boot != bool(gateway):
+                errors["base"] = "wifi_boot_gateway"
             else:
                 try:
-                    await self.hass.async_add_executor_job(
+                    trial_id = await self.hass.async_add_executor_job(
                         self._client.start_wifi_change,
                         user_input["ssid"],
                         user_input["wifi_password"],
                         self.config_entry.data.get(CONF_DEVICE_MAC, ""),
+                        *((gateway,) if use_boot else ()),
                     )
                 except ValueError:
                     errors["base"] = "wifi_invalid"
                 except NetworkChangeError as err:
-                    errors["base"] = err.error_key
+                    if use_boot and err.error_key == "wifi_uncertain" and err.trial_id:
+                        # The GO receipt can be lost when the hub reboots.
+                        # Observe this request only. Never send another GO.
+                        trial_id = err.trial_id
+                    else:
+                        errors["base"] = err.error_key
                 except (OSError, RuntimeError, TimeoutError):
                     errors["base"] = "wifi_change_failed"
-                else:
-                    return self.async_abort(reason="wifi_change_started")
+                if not errors:
+                    if not use_boot:
+                        return self.async_abort(reason="wifi_change_started")
+                    if not trial_id:
+                        return self.async_abort(reason="wifi_boot_unknown")
+                    self._wifi_watch = self.hass.async_create_task(
+                        wifi_boot_result.wait_for_report(
+                            self.hass, self._client, self.config_entry.data.get(CONF_DEVICE_MAC, ""), trial_id
+                        ),
+                        f"{DOMAIN} Wi-Fi boot result",
+                    )
+                    return await self.async_step_wifi_boot_wait()
 
-        return self.async_show_form(
-            step_id="change_wifi",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("ssid"): TextSelector(
-                        TextSelectorConfig(autocomplete="ssid")
-                    ),
-                    vol.Required("wifi_password"): TextSelector(
-                        TextSelectorConfig(
-                            type=TextSelectorType.PASSWORD,
-                            autocomplete="new-password",
-                        )
-                    ),
-                    vol.Required("confirm", default=False): BooleanSelector(),
-                }
+        fields = {
+            vol.Required("ssid"): TextSelector(TextSelectorConfig(autocomplete="ssid")),
+            vol.Required("wifi_password"): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="new-password")
             ),
-            errors=errors,
+        }
+        if coordinator:
+            fields[vol.Optional("boot_trial", default=False)] = BooleanSelector()
+            fields[vol.Optional("boot_gateway")] = TextSelector(TextSelectorConfig())
+        fields[vol.Required("confirm", default=False)] = BooleanSelector()
+        return self.async_show_form(
+            step_id="change_wifi", data_schema=vol.Schema(fields), errors=errors,
         )
+
+    async def async_step_wifi_boot_wait(self, user_input=None):
+        task = self._wifi_watch
+        if task is None:
+            return self.async_abort(reason="wifi_boot_unknown")
+        if not task.done():
+            return self.async_show_progress(
+                step_id="wifi_boot_wait", progress_action="checking_wifi_boot", progress_task=task,
+            )
+        try:
+            self._wifi_result = task.result()
+        except (asyncio.CancelledError, Exception):
+            self._wifi_result = None
+        self._wifi_watch = None
+        return self.async_show_progress_done(next_step_id="wifi_boot_result")
+
+    async def async_step_wifi_boot_result(self, user_input=None):
+        if self._wifi_result is None:
+            return self.async_abort(reason="wifi_boot_unknown")
+        code, address = self._wifi_result
+        return self.async_abort(
+            reason="wifi_result_" + code, description_placeholders={"ip": address},
+        )
+
+    async def async_step_wifi_last_boot(self, user_input=None):
+        """Recover the latest result after the window was closed or HA restarted."""
+        if not self._coordinator_only:
+            return self.async_abort(reason="coordinator_only")
+        self._wifi_result = await self.hass.async_add_executor_job(
+            wifi_boot_result.read_report, self._client, self.config_entry.data.get(CONF_DEVICE_MAC, ""), None
+        )
+        if self._wifi_result is None:
+            return self.async_abort(reason="wifi_boot_no_report")
+        return await self.async_step_wifi_boot_result()
 
     async def _async_reload_after_flow_close(self, entry_id: str) -> None:
         """Reload only after the frontend has received the close response."""

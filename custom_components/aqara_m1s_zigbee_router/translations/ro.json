@@ -56,7 +56,8 @@
           "change_wifi": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
           "network_address": "Adresă de rețea / Network address",
           "shared_mqtt": "MQTT comun - toate huburile",
-          "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision"
+          "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision",
+          "wifi_last_boot": "Ultimul test Wi-Fi la pornire"
         }
       },
       "upload_sound": {
@@ -93,7 +94,13 @@
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
-          "confirm": "Confirm schimbarea rețelei / Confirm network change"
+          "confirm": "Confirm schimbarea rețelei / Confirm network change",
+          "boot_trial": "Test la pornire pe Only Coordinator (întrerupe temporar Zigbee2MQTT)",
+          "boot_gateway": "IP-ul routerului nou pentru testul la pornire (ex. 192.168.1.1)"
+        },
+        "data_description": {
+          "boot_trial": "Coordonatorul repornește automat. Prima pornire autorizată încearcă rețeaua nouă o singură dată. Dacă se întrerupe alimentarea în timpul testului, la următoarea pornire revine la configurația veche. După succes, actualizează adresa coordonatorului în Zigbee2MQTT.",
+          "boot_gateway": "Doar pentru testul la pornire. Routerul trebuie să răspundă la ping în rețeaua locală /24. Internetul este opțional."
         }
       },
       "network_address": {
@@ -142,7 +149,8 @@
     },
     "progress": {
       "uploading_sounds": "Fișier 1 din 1: {filename}. Procentul avansează în timpul transferului; la final sunt verificate dimensiunea și MD5. Nu închide fereastra. / File 1 of 1: {filename}. The percentage advances during transfer; size and MD5 are verified at the end. Do not close this dialog.",
-      "changing_network": "Hubul testează adresa, verifică identitatea MAC și salvează numai după confirmare. / The hub is testing the address, verifying its MAC identity and saving only after confirmation."
+      "changing_network": "Hubul testează adresa, verifică identitatea MAC și salvează numai după confirmare. / The hub is testing the address, verifying its MAC identity and saving only after confirmation.",
+      "checking_wifi_boot": "Coordonatorul testează Wi-Fi la pornire. Aștept rezultatul până la 6 minute. Dacă hubul revine la adresa veche, aici va apărea motivul. Poți închide fereastra și verifica apoi „Ultimul test Wi-Fi”."
     },
     "error": {
       "upload_failed": "Upload failed. Verify the WAV format and hub connection.",
@@ -180,14 +188,34 @@
       "network_candidate_unreachable": "Adresa IPv4 temporară nu a putut fi verificată. Hubul revine automat la adresa anterioară.",
       "network_identity_mismatch": "Adresa IPv4 aleasă răspunde, dar aparține altui dispozitiv.",
       "shared_mqtt_failed": "Setari invalide, broker inaccesibil, autentificare respinsa sau salvare esuata. Configuratia activa nu a fost schimbata.",
-      "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection."
+      "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection.",
+      "wifi_boot_role": "Testul la pornire necesită Only Coordinator, pornire Aqara compatibilă, comenzi de recuperare și spațiu liber.",
+      "wifi_boot_gateway": "Pentru testul la pornire bifează opțiunea și scrie IP-ul noului router, diferit de cel actual. Pentru testul normal lasă câmpul gol."
     },
     "abort": {
       "rejoin_sent": "Comanda de rejoin a fost trimisă. Verifică asocierea în Zigbee2MQTT.",
       "coordinator_only": "Coordonatorul dedicat permite doar configurarea adresei IP și schimbarea rețelei Wi-Fi.",
       "no_managed_sounds": "Nu au fost găsite fișiere WAV în /data/musics.",
       "wifi_change_started": "Testul este pornit. Păstrează ambele rețele active. După verificarea SSID-ului, a adresei DHCP și a gateway-ului, caută noul IP după MAC. La eșec sau oprire în timpul testului, hubul revine la vechea configurație.",
-      "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration."
+      "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration.",
+      "wifi_result_confirmed": "Hubul a confirmat noua rețea la {ip}. Verifică și adresa din Zigbee2MQTT.",
+      "wifi_result_cancelled": "Încercarea a fost anulată înainte de schimbarea rețelei. Hubul răspunde la {ip}.",
+      "wifi_result_restore_incomplete": "Hubul răspunde la {ip}, dar nu a putut verifica restaurarea completă. Păstrează rețeaua veche pornită. Nu iniția o nouă schimbare.",
+      "wifi_result_rollback_interrupted": "Pornirea de probă s-a întrerupt înainte de confirmare. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_precheck": "Verificarea profilului sau a configurației de pornire a eșuat. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_guard": "Procesul care supraveghează revenirea nu a confirmat pornirea sau s-a oprit. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_dhcp_setup": "Hubul nu a putut pregăti modul DHCP păstrând identitatea dispozitivului. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_association": "Hubul nu a confirmat conectarea la rețeaua aleasă. Verifică semnalul, SSID-ul de 2,4 GHz și parola WPA2. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_identity": "Adresa MAC observată în timpul testului nu corespunde coordonatorului. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_lease": "Hubul nu a confirmat o adresă DHCP nouă. Verifică serverul DHCP și adresele disponibile. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_gateway": "Adresa IP, masca /24 sau gateway-ul nu corespund ori routerul nou nu răspunde la ping. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_profile": "Profilul Wi-Fi activ nu a putut fi scris sau s-a schimbat în timpul testului. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_telnet": "Serviciul Telnet nu asculta pe portul 23 pentru noua conexiune. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_stability": "Adresa IP s-a schimbat în perioada de verificare a stabilității. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_commit": "Salvarea finală a profilului nu a putut fi verificată. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_result_rollback_startup": "Testul nu a început la timp după repornire. Hubul a revenit la configurația veche și răspunde la {ip}.",
+      "wifi_boot_unknown": "Rezultat neconfirmat. Home Assistant nu a primit un rezultat pentru acest test. Hubul poate fi pe rețeaua nouă. Verifică lista DHCP după MAC și apoi deschide „Ultimul test Wi-Fi”.",
+      "wifi_boot_no_report": "Nu este disponibil un rezultat verificat la adresa configurată. Verifică dacă hubul este accesibil sau dacă testul este încă în curs."
     }
   },
   "device_automation": {

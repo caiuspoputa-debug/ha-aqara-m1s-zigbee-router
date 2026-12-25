@@ -2,6 +2,10 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.47 · Test Wi-Fi la pornire
+
+Pentru Only Coordinator poți alege o singură pornire de probă. Fereastra de configurare afișează motivul eșecului când coordonatorul revine la adresa cunoscută. Opțiunea **Ultimul test Wi-Fi la pornire** permite recitirea rezultatului. Routerele folosesc același script Wi-Fi ca în 0.37.46. Testele au fost simulate local. Citește [condițiile, recuperarea și limitele](docs/WIFI_BOOT_RO.md) înainte de a porni testul.
+
 ## 0.37.46 · Transfer Telnet verificat pentru schimbarea Wi-Fi
 
 Clientul verifică fiecare pachet de maximum șapte linii și scriptul complet înainte să pregătească schimbarea Wi-Fi. Poate retransmite datele fără să repete comenzile de pregătire sau de pornire. Transferul a fost testat pe un M1S în memorie, cu date fictive. Schimbarea rețelei și întreruperea alimentării au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).

@@ -1,4 +1,5 @@
 import socket
+from ipaddress import IPv4Address
 import threading
 import time
 import base64
@@ -124,12 +125,42 @@ def _wifi_packets(script: bytes) -> list[tuple[str, str]]:
     return packets
 
 
+def _wifi_change_script(boot_gateway: str | None = None) -> bytes:
+    """The reboot variant reuses preparation but cannot invoke the live switch."""
+    source = Path(__file__).with_name("wifi_transaction.sh").read_text(encoding="utf-8")
+    if boot_gateway is None:
+        return source.encode()
+    try:
+        address = IPv4Address(boot_gateway.strip())
+        if (address.is_loopback or address.is_multicast or address.is_link_local
+                or address.is_reserved or address.packed[0] == 0
+                or address.packed[-1] in (0, 255)):
+            raise ValueError
+    except (ValueError, AttributeError) as err:
+        raise NetworkChangeError("wifi_boot_gateway", "Invalid target gateway") from err
+    # Keep the entire live router script identical to 0.37.46. Only the
+    # coordinator boot option assembles a different script, without live switch.
+    shared, marker, _ = source.partition("\nstop_monitor() {")
+    for name in ("native_identity", "owns_trial", "phase"):
+        start = "\n" + name + "() {"
+        _, found, tail = source.partition(start)
+        body, end, _ = tail.partition("\n}\n")
+        if not found or not end:
+            raise NetworkChangeError("wifi_boot_failed", "Missing boot helper")
+        shared += start + body + end
+    boot = Path(__file__).with_name("wifi_boot_trial.sh").read_text(encoding="utf-8")
+    if not marker or boot.count("@EXPECTED_GATEWAY@") != 1:
+        raise NetworkChangeError("wifi_boot_failed", "Missing boot trial source")
+    return (shared + "\n" + boot.replace("@EXPECTED_GATEWAY@", str(address))).encode()
+
+
 class NetworkChangeError(RuntimeError):
     """Network change failed with a user-facing Home Assistant error key."""
 
-    def __init__(self, error_key: str, message: str) -> None:
+    def __init__(self, error_key: str, message: str, *, trial_id: str | None = None) -> None:
         super().__init__(message)
         self.error_key = error_key
+        self.trial_id = trial_id
 
 
 class RouterMQTTResumeError(RuntimeError):
@@ -658,7 +689,9 @@ class AqaraM1SClient:
                         "wifi_transfer_failed", "Wi-Fi transport unavailable"
                     ) from err
 
-    def start_wifi_change(self, ssid: str, password: str, expected_mac: str) -> None:
+    def start_wifi_change(
+        self, ssid: str, password: str, expected_mac: str, boot_gateway: str | None = None,
+    ) -> str | None:
         """Arm a local rollback before authorizing a single Wi-Fi trial.
 
         Only the in-memory file transfer may be retried. The final request
@@ -673,9 +706,7 @@ class AqaraM1SClient:
         if not mac:
             raise NetworkChangeError("network_identity_mismatch", "Missing device MAC")
 
-        script = Path(__file__).with_name("wifi_transaction.sh").read_text(
-            encoding="utf-8"
-        ).encode()
+        script = _wifi_change_script(boot_gateway)
         token = secrets.token_hex(12)
         stage = (
             "umask 077\n"
@@ -708,19 +739,23 @@ class AqaraM1SClient:
                     ("SAME_SSID", "wifi_same_ssid"),
                     ("NATIVE", "wifi_native_unavailable"),
                     ("WORKER", "wifi_worker_failed"),
+                    ("BOOT_ROLE", "wifi_boot_role"),
+                    ("BOOT_GATEWAY", "wifi_boot_gateway"),
                 ):
                     if f"M1S_WIFI_{code}" in answers:
                         raise NetworkChangeError(error, "Wi-Fi preflight failed: " + code)
                 if f"M1S_WIFI_READY_{token}" not in answers:
                     raise NetworkChangeError("wifi_change_failed", "Missing readiness response")
+                trial_id = token if boot_gateway is not None else None
                 try:
                     output = session._run_command_locked(
                         f'/bin/sh "$w/run" start {token}', timeout=10
                     )
                 except OSError as err:
-                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed") from err
+                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed", trial_id=trial_id) from err
                 if f"M1S_WIFI_STARTED_{token}" not in output.splitlines():
-                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed")
+                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed", trial_id=trial_id)
+                return trial_id
         finally:
             session.disconnect()
 

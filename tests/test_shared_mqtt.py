@@ -78,6 +78,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             config = root / 'm1s_button.conf'
             config.write_text('OLD=1\n')
             (root / 'm1s_mqtt_publish.sh').write_text('#!/bin/sh\n')
+            (root / 'm1s_mqtt_publish.sh').chmod(0o700)
             unix = shell_path(root)
             class Client:
                 def run_command(self, command, **kwargs):

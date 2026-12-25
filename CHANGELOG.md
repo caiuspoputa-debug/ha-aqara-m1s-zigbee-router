@@ -1,3 +1,11 @@
+# 0.37.47 · Test Wi-Fi la pornire pentru Only Coordinator
+
+- Opțiunea **Test la pornire** pregătește o singură încercare pe o rețea WPA2 diferită, înainte de pornirea serviciilor Wi-Fi Aqara. Activarea întrerupe temporar conexiunea Zigbee2MQTT.
+- Verifică asocierea, DHCP, gateway-ul local indicat, portul Telnet și stabilitatea conexiunii. La eșec sau întrerupere în timpul testului, coordonatorul restaurează vechiul profil și IP-ul static ori modul DHCP.
+- Fereastra de configurare afișează motivul după reconectare. Dacă Home Assistant nu primește rezultatul, afișează „Rezultat neconfirmat”. Poți consulta din nou **Ultimul test Wi-Fi la pornire** după ce coordonatorul este accesibil.
+- Scriptul Wi-Fi pentru routere este identic cu cel din 0.37.46. Actualizarea nu pornește singură testul.
+- Testare locală cu întreruperi simulate. Funcționarea pe coordonatorul fizic rămâne de verificat. [Instrucțiuni și limite](docs/WIFI_BOOT_RO.md).
+
 # 0.37.46 · Transfer Telnet verificat pentru schimbarea Wi-Fi
 
 - Trimite cel mult șapte linii pe pachet și verifică numărul, lungimea și suma de control pentru fiecare pachet. Verifică și întregul script decodat.

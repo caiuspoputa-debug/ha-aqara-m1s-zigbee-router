@@ -218,6 +218,81 @@ class ProfileTests(unittest.TestCase):
 
 
 class OptionsTests(unittest.IsolatedAsyncioTestCase):
+    def setup_boot_flow(self, flow, client):
+        flow.hass.async_create_task = lambda coro, name: asyncio.create_task(coro, name=name)
+        flow.async_show_progress = lambda **kwargs: kwargs
+        flow.async_show_progress_done = lambda **kwargs: kwargs
+        client.start_wifi_change.return_value = "b" * 24
+
+    async def test_wifi_boot_trial_requires_coordinator_confirmation_and_gateway(self):
+        mac = "02:00:00:00:00:42"
+        fields = dict(ssid="Lab WiFi", wifi_password="sample-only", confirm=True,
+                      boot_trial=True, boot_gateway="198.51.100.1")
+        for role, changed, error in (
+            ("router", {}, "wifi_boot_role"),
+            ("coordinator", {"confirm": False}, "wifi_confirmation_required"),
+            ("coordinator", {"boot_gateway": ""}, "wifi_boot_gateway"),
+            ("coordinator", {"boot_trial": False}, "wifi_boot_gateway"),
+            ("coordinator", {}, None),
+        ):
+            with self.subTest(role=role, changed=changed):
+                flow, client = self.make_flow(role)
+                self.setup_boot_flow(flow, client)
+                flow.async_show_form = lambda **kwargs: kwargs
+                flow.config_entry.data[const.CONF_DEVICE_MAC] = mac
+                saved = dict(flow.config_entry.data)
+                result = await flow.async_step_change_wifi({**fields, **changed})
+                self.assertEqual(saved, flow.config_entry.data)
+                self.assertNotIn(fields["wifi_password"], repr(result))
+                if error:
+                    self.assertEqual(result["errors"]["base"], error)
+                    client.start_wifi_change.assert_not_called()
+                else:
+                    self.assertEqual(result["progress_action"], "checking_wifi_boot")
+                    self.assertIs((await flow.async_step_change_wifi())["progress_task"], result["progress_task"])
+                    result["progress_task"].cancel()
+                    await asyncio.gather(result["progress_task"], return_exceptions=True)
+                    client.start_wifi_change.assert_called_once_with(
+                        "Lab WiFi", "sample-only", mac, "198.51.100.1"
+                    )
+
+    async def test_wifi_report_dialog_and_lost_start_receipt(self):
+        for lost, report in [(True, ("rollback_lease", "192.0.2.42")), (False, None),
+                             (False, ("rollback_telnet", "192.0.2.42"))]:
+            flow, client = self.make_flow()
+            self.setup_boot_flow(flow, client)
+            mac = "02:00:00:00:00:42"
+            flow.config_entry.data[const.CONF_DEVICE_MAC] = mac
+            if lost:
+                client.start_wifi_change.side_effect = client_module.NetworkChangeError(
+                    "wifi_uncertain", "receipt lost", trial_id="b"*24)
+            with patch.object(flow_module.wifi_boot_result, "wait_for_report", return_value=report) as watch:
+                step = await flow.async_step_change_wifi(dict(
+                    ssid="Example", wifi_password="sample-only", confirm=True,
+                    boot_gateway="198.51.100.1", boot_trial=True))
+                await step["progress_task"]
+                done = await flow.async_step_wifi_boot_wait()
+                self.assertEqual(done["next_step_id"], "wifi_boot_result")
+                popup = await flow.async_step_wifi_boot_result()
+                watch.assert_awaited_once_with(flow.hass, client, mac, "b"*24)
+                client.start_wifi_change.assert_called_once()
+                if report:
+                    self.assertEqual(popup["reason"], "wifi_result_" + report[0])
+                    self.assertEqual(popup["description_placeholders"]["ip"], report[1])
+                else:
+                    self.assertEqual(popup["reason"], "wifi_boot_unknown")
+
+    async def test_last_wifi_report_is_coordinator_only(self):
+        for role in ("router", "coordinator"):
+            flow, client = self.make_flow(role)
+            with patch.object(flow_module.wifi_boot_result, "read_report",
+                              return_value=("rollback_interrupted", "192.0.2.42")) as read:
+                result = await flow.async_step_wifi_last_boot()
+                self.assertEqual(read.call_count, int(role=="coordinator"))
+                self.assertEqual(result["reason"], "coordinator_only" if role=="router"
+                                 else "wifi_result_rollback_interrupted")
+                client.start_wifi_change.assert_not_called()
+
     async def test_wifi_change_uses_saved_identity_only_on_confirmation(self):
         for role in ("router", "coordinator"):
             flow, client = self.make_flow(role)
@@ -257,13 +332,13 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
     async def test_coordinator_menu_includes_supervision_without_hub_calls(self):
         flow, client = self.make_flow()
         result = await flow.async_step_init()
-        self.assertEqual(result["menu_options"], ["network_address", "change_wifi", "z2m_supervision"])
+        self.assertEqual(result["menu_options"], ["network_address", "change_wifi", "wifi_last_boot", "z2m_supervision"])
         flow.hass.async_add_executor_job.assert_not_awaited()
         client.list_sounds.assert_not_called()
 
     async def test_saved_role_preserved_when_runtime_is_unavailable(self):
         flow, client = self.make_flow("router", "coordinator")
-        self.assertEqual((await flow.async_step_init())["menu_options"], [*profile.COORDINATOR_OPTIONS, "z2m_supervision"])
+        self.assertEqual((await flow.async_step_init())["menu_options"], [*profile.COORDINATOR_OPTIONS, "wifi_last_boot", "z2m_supervision"])
         client.coordinator_runtime_status.assert_not_called()
 
     async def test_sound_and_rejoin_steps_blocked_even_when_invoked_directly(self):
@@ -305,6 +380,8 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         coord, hass = self.make_coordinator()
         coord._was_online, coord._online_generation = True, 1
         coord.data = {"online_generation": 1}
+        # A fresh WSL instance can have less than one interval of uptime.
+        coord._last_diagnostics_started = hass.loop.time() - profile.DIAGNOSTICS_INTERVAL_SECONDS - 1
         coord._schedule_diagnostics_refresh()
         await coord._diagnostics_task
         coord._schedule_diagnostics_refresh()

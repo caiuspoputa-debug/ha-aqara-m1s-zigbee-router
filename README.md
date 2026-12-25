@@ -2,6 +2,10 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.47 · Optional Wi-Fi boot trial
+
+Only Coordinator can try a new network once at boot. The options dialog reports why it rolled back when the coordinator returns to its configured address. **Last Wi-Fi boot trial** reads the result again. Routers use the same Wi-Fi script as 0.37.46. Validation was local with simulated hardware. Review the [requirements and recovery procedure (RO)](docs/WIFI_BOOT_RO.md) before starting a trial.
+
 ## 0.37.46 · Verified Telnet transfer for Wi-Fi changes
 
 The client checks each packet of up to seven lines and verifies the entire decoded script before Wi-Fi preparation. A failed transfer can be retried without replaying the commands that prepare or start the change. Transfer and recovery from transmission errors were tested in memory on an M1S with synthetic data. Actual Wi-Fi changes and power loss were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).

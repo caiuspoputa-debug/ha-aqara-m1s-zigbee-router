@@ -56,7 +56,8 @@
           "change_wifi": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
           "network_address": "Adresă de rețea / Network address",
           "shared_mqtt": "Shared MQTT - all hubs",
-          "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision"
+          "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision",
+          "wifi_last_boot": "Last Wi-Fi boot trial"
         }
       },
       "upload_sound": {
@@ -93,7 +94,13 @@
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
-          "confirm": "Confirm schimbarea rețelei / Confirm network change"
+          "confirm": "Confirm schimbarea rețelei / Confirm network change",
+          "boot_trial": "Test on boot on Only Coordinator (temporarily interrupts Zigbee2MQTT)",
+          "boot_gateway": "New router IP for boot trial (e.g. 192.168.1.1)"
+        },
+        "data_description": {
+          "boot_trial": "The coordinator restarts automatically. The first authorized boot tries the new network once. Power loss during the trial restores the previous settings on the next boot. After success, update the coordinator address in Zigbee2MQTT.",
+          "boot_gateway": "Only for a boot trial. The router must reply to ping on the local /24 network. No internet connection is required."
         }
       },
       "network_address": {
@@ -142,7 +149,8 @@
     },
     "progress": {
       "uploading_sounds": "Fișier 1 din 1: {filename}. Procentul avansează în timpul transferului; la final sunt verificate dimensiunea și MD5. Nu închide fereastra. / File 1 of 1: {filename}. The percentage advances during transfer; size and MD5 are verified at the end. Do not close this dialog.",
-      "changing_network": "Hubul testează adresa, verifică identitatea MAC și salvează numai după confirmare. / The hub is testing the address, verifying its MAC identity and saving only after confirmation."
+      "changing_network": "Hubul testează adresa, verifică identitatea MAC și salvează numai după confirmare. / The hub is testing the address, verifying its MAC identity and saving only after confirmation.",
+      "checking_wifi_boot": "The coordinator is testing Wi-Fi on boot. Waiting up to 6 minutes. If the hub returns to its former address, the reason will appear here. You can close the dialog and check Last Wi-Fi trial later."
     },
     "error": {
       "upload_failed": "Upload failed. Verify the WAV format and hub connection.",
@@ -180,14 +188,34 @@
       "network_candidate_unreachable": "The temporary IPv4 address could not be verified. The hub will automatically return to its previous address.",
       "network_identity_mismatch": "The selected IPv4 address responds, but belongs to another device.",
       "shared_mqtt_failed": "Invalid settings, unreachable broker, rejected login or storage failure. Active settings were not changed.",
-      "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection."
+      "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection.",
+      "wifi_boot_role": "Boot trial requires Only Coordinator, compatible Aqara boot, recovery tools and free space.",
+      "wifi_boot_gateway": "For a boot trial select the checkbox and provide a different router IPv4 address. Leave it empty for a normal trial."
     },
     "abort": {
       "rejoin_sent": "Rejoin command sent. Check pairing in Zigbee2MQTT.",
       "coordinator_only": "This Zigbee-only coordinator supports only network address and Wi-Fi configuration.",
       "no_managed_sounds": "No WAV files were found below /data/musics.",
       "wifi_change_started": "Trial started. Keep both networks available. After SSID, DHCP address and gateway validation, find the new IP by MAC. A failed or interrupted trial restores the previous settings.",
-      "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration."
+      "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration.",
+      "wifi_result_confirmed": "The hub confirmed the new network at {ip}. Check the Zigbee2MQTT address as well.",
+      "wifi_result_cancelled": "The trial was cancelled before switching networks. The hub is responding at {ip}.",
+      "wifi_result_restore_incomplete": "The hub is responding at {ip} but could not verify full recovery. Keep the old network available. Do not start another change.",
+      "wifi_result_rollback_interrupted": "The boot trial was interrupted before confirmation. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_precheck": "The startup profile or configuration check failed. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_guard": "The recovery monitor did not acknowledge startup or stopped. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_dhcp_setup": "The hub could not prepare DHCP while preserving device identity. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_association": "The hub could not confirm association with the selected network. Check signal, 2.4 GHz SSID and WPA2 passphrase. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_identity": "The MAC address observed during the trial did not match the coordinator. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_lease": "No new DHCP address was confirmed. Check the DHCP server and available leases. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_gateway": "The IP, /24 subnet or gateway did not match, or the new router did not respond to ping. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_profile": "The active Wi-Fi profile could not be written or changed during the trial. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_telnet": "Telnet was not listening on port 23 for the new connection. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_stability": "The IP address changed during the stability check. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_commit": "The final profile could not be saved and verified. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_result_rollback_startup": "The trial did not start in time after the reboot. The previous settings were restored and the hub is responding at {ip}.",
+      "wifi_boot_unknown": "Result unconfirmed. Home Assistant did not receive a result for this trial. The hub may be on the new network. Check the DHCP list by MAC, then open Last Wi-Fi trial.",
+      "wifi_boot_no_report": "No verified result is available at the configured address. Check whether the hub is reachable or the trial is still running."
     }
   },
   "device_automation": {
