@@ -395,12 +395,13 @@ class AqaraM1SClient:
 
 
     def wifi_recovery_available(self) -> bool:
-        """Return True when the safe Wi-Fi recovery module is installed."""
+        """Only accept actual output, never the Telnet command echo."""
         out = self.run_command(
-            "if [ -x /data/m1s_wifi/wifi_apply_candidate.sh ]; "
-            "then echo __M1S_WIFI_READY__; else echo __M1S_WIFI_MISSING__; fi"
+            "test -x /data/m1s_network/network_manager.sh && "
+            "test -x /data/m1s_wifi/wifi_apply_candidate.sh && "
+            "printf '\\nM1S_WIFI_%s\\n' READY"
         )
-        return "__M1S_WIFI_READY__" in out
+        return "M1S_WIFI_READY" in out.splitlines()
 
     @staticmethod
     def _parse_network_block(output: str, begin: str, end: str) -> dict[str, str]:
@@ -451,6 +452,7 @@ class AqaraM1SClient:
         token = secrets.token_hex(12)
         output = self.run_command(
             "if [ -d /tmp/m1s_network.lock ] && "
+            "[ ! -d /tmp/m1s_wifi_switch ] && "
             "[ ! -L /tmp/m1s_network.lock ] && "
             "[ ! -r /tmp/m1s_network.pending ] && "
             "! ps w 2>/dev/null | grep -q '[n]etwork_manager.sh candidate'; "
@@ -580,62 +582,87 @@ class AqaraM1SClient:
 
     def return_to_dhcp(self) -> None:
         """Persist DHCP and let the hub renew its lease after the ACK."""
-        output = self.run_command("/data/m1s_network/network_manager.sh dhcp")
+        output = self.run_command(
+            "if [ -d /tmp/m1s_wifi_switch ]; then printf '\\nM1S_%s\\n' BUSY; "
+            "else /data/m1s_network/network_manager.sh dhcp; fi"
+        )
+        if "M1S_BUSY" in output.splitlines():
+            raise NetworkChangeError("network_manager_busy", "Wi-Fi change in progress")
         if "__M1S_NETWORK_DHCP_SCHEDULED__" not in output:
             raise RuntimeError("Hub did not schedule DHCP mode")
 
-    def start_wifi_change(self, ssid: str, password: str) -> None:
-        """Stage a new Wi-Fi candidate and start the hub-side safe test.
+    def start_wifi_change(self, ssid: str, password: str, expected_mac: str) -> None:
+        """Arm a local rollback before authorizing a single Wi-Fi trial.
 
-        The password is not written to Home Assistant storage or logs.  It is
-        transferred over the already-configured Telnet session, staged in
-        mode-0600 files on the hub and then consumed by the Wi-Fi recovery
-        helper.  The helper promotes the candidate only after a fresh IPv4
-        address is obtained.
+        Use a private session without command retries. Even the final request
+        can lose its response when wlan0 disconnects. Never replay it.
         """
-        if not ssid or not password:
-            raise ValueError("SSID and Wi-Fi password are required")
-        if len(ssid.encode("utf-8")) > 32:
-            raise ValueError("SSID is longer than 32 UTF-8 bytes")
-        if "\x00" in ssid or "\x00" in password:
-            raise ValueError("NUL is not allowed in Wi-Fi credentials")
+        if not ssid or not password or any(c in ssid + password for c in "\x00\r\n"):
+            raise ValueError("Invalid Wi-Fi credentials")
+        name, key = ssid.encode(), password.encode()
+        if len(name) > 32 or not 8 <= len(key) <= 63:
+            raise ValueError("Invalid SSID or WPA passphrase length")
+        mac = normalize_mac(expected_mac)
+        if not mac:
+            raise NetworkChangeError("network_identity_mismatch", "Missing device MAC")
 
-        ssid_b64 = base64.b64encode(ssid.encode("utf-8")).decode("ascii")
-        pass_b64 = base64.b64encode(password.encode("utf-8")).decode("ascii")
-        prepared = self.run_command(
-            "if [ -x /data/m1s_network/network_manager.sh ]; then "
-            "/data/m1s_network/network_manager.sh wifi-prepare; "
-            "else echo __M1S_NETWORK_MANAGER_MISSING__; fi"
-        )
-        if "__M1S_NETWORK_WIFI_DHCP_READY__" not in prepared:
-            raise RuntimeError("Hub could not return to DHCP before Wi-Fi change")
-        command = (
-            "BASE=/data/m1s_wifi; CAND=$BASE/candidate; "
-            "LOCK=$BASE/ha_wifi_change.lock; "
-            "if [ ! -x $BASE/wifi_apply_candidate.sh ]; then "
-            "echo __M1S_WIFI_MISSING__; "
-            "elif ! mkdir $LOCK 2>/dev/null; then "
-            "echo __M1S_WIFI_BUSY__; "
-            "else "
-            "mkdir -p $CAND; "
-            f"printf '%s' '{ssid_b64}' | base64 -d > $CAND/ssid.new && "
-            f"printf '%s' '{pass_b64}' | base64 -d > $CAND/pass.new && "
-            "chmod 600 $CAND/ssid.new $CAND/pass.new && "
-            "mv $CAND/ssid.new $CAND/ssid && mv $CAND/pass.new $CAND/pass && "
-            "nohup sh -c 'sleep 3; "
-            "/data/m1s_wifi/wifi_apply_candidate.sh; rc=$?; "
-            "rmdir /data/m1s_wifi/ha_wifi_change.lock 2>/dev/null; exit $rc' "
-            ">/tmp/m1s_wifi_ha_change.log 2>&1 </dev/null & "
-            "echo __M1S_WIFI_STARTED__; "
+        script = Path(__file__).with_name("wifi_transaction.sh").read_text(
+            encoding="utf-8"
+        ).encode()
+        # The hub has md5sum. This checks for truncated Telnet transfers.
+        def digest(data: bytes) -> str:
+            return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+        token = secrets.token_hex(12)
+        encoded = base64.b64encode(script).decode("ascii")
+        commands = ["umask 077; m1s_part=''"]
+        for i in range(0, len(encoded), 384):
+            commands.append(f"m1s_part=$m1s_part'{encoded[i:i+384]}'")
+        stage = (
+            f"w=/tmp/m1s_trial_{token}\n"
+            'if mkdir "$w"; then\n'
+            '  if printf %s "$m1s_part" | base64 -d > "$w/run" &&\n'
+            f'     [ "$(md5sum "$w/run" | cut -d " " -f 1)" = {digest(script)} ] &&\n'
+            f'     printf %s {base64.b64encode(name).decode()} | base64 -d > "$w/ssid" &&\n'
+            f'     printf %s {base64.b64encode(key).decode()} | base64 -d > "$w/pass" &&\n'
+            f'     [ "$(md5sum "$w/ssid" | cut -d " " -f 1)" = {digest(name)} ] &&\n'
+            f'     [ "$(md5sum "$w/pass" | cut -d " " -f 1)" = {digest(key)} ]; then\n'
+            f'    /bin/sh "$w/run" prepare {token} {mac} || rm -r "$w"\n'
+            '  else rm -r "$w"; fi\n'
             "fi"
         )
-        out = self.run_command(command)
-        if "__M1S_WIFI_MISSING__" in out:
-            raise RuntimeError("Wi-Fi recovery module is not installed")
-        if "__M1S_WIFI_BUSY__" in out:
-            raise RuntimeError("Another Wi-Fi change is already running")
-        if "__M1S_WIFI_STARTED__" not in out:
-            raise RuntimeError("Hub did not start the Wi-Fi change")
+        # Batch short shell lines, keeping each interactive input below the
+        # BusyBox line limit and the entire transfer on the same connection.
+        session = type(self)(self.host, self.port, self.username, self.password, self.timeout)
+        try:
+            with session._lock:
+                for i in range(0, len(commands), 10):
+                    session._run_command_locked("\n".join(commands[i:i+10]), timeout=12)
+                result = session._run_command_locked(stage, timeout=30)
+                answers = {line.strip() for line in result.splitlines()}
+                for code, error in (
+                    ("BUSY", "network_manager_busy"),
+                    ("IDENTITY", "network_identity_mismatch"),
+                    ("UNSUPPORTED", "wifi_unsupported"),
+                    ("UNSAFE", "wifi_backup_unsafe"),
+                    ("BOOT", "wifi_boot_failed"),
+                    ("DHCP", "wifi_dhcp_unavailable"),
+                    ("WORKER", "wifi_worker_failed"),
+                ):
+                    if f"M1S_WIFI_{code}" in answers:
+                        raise NetworkChangeError(error, "Wi-Fi preflight failed: " + code)
+                if f"M1S_WIFI_READY_{token}" not in answers:
+                    raise NetworkChangeError("wifi_change_failed", "Missing readiness response")
+                try:
+                    output = session._run_command_locked(
+                        f'/bin/sh "$w/run" start {token}', timeout=10
+                    )
+                except OSError as err:
+                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed") from err
+                if f"M1S_WIFI_STARTED_{token}" not in output.splitlines():
+                    raise NetworkChangeError("wifi_uncertain", "Start not confirmed")
+        finally:
+            session.disconnect()
 
     def list_sounds(self) -> list[str]:
         out = self.run_command(

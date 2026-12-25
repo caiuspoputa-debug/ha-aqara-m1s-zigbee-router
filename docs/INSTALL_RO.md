@@ -1,9 +1,11 @@
-# Instalare integrare Aqara M1S 0.37.24
+# Instalare integrare Aqara M1S 0.37.44b2
+
+Pentru instalarea manuală folosește arhiva `M1S-0.37.44b2-WiFi-Recovery.zip`. Instalarea păstrează rețeaua curentă. Citește [condițiile și limitele testului Wi-Fi](WIFI_RO.md) înainte să schimbi rețeaua.
 
 1. Păstrează o copie a directorului integrării instalate.
 2. Înlocuiește numai `/config/custom_components/aqara_m1s_zigbee_router` cu
    directorul cu același nume din arhivă.
-3. Repornește Home Assistant și verifică versiunea **0.37.24**.
+3. Repornește Home Assistant și verifică versiunea **0.37.44b2**.
 4. Dacă folosești supravegherea, deschide opțiunile coordonatorului și verifică
    dacă **Pauză** este debifată pentru funcționare automată. Pauza deja salvată
    nu este ștearsă la actualizare.

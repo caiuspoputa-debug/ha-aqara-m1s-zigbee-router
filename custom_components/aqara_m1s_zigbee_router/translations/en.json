@@ -89,7 +89,7 @@
       },
       "change_wifi": {
         "title": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
-        "description": "Înainte de schimbarea rețelei, hubul revine automat la DHCP. Noua rețea este apoi testată prin modulul Wi-Fi recovery. Parola nu este salvată în Home Assistant. / Before changing networks, the hub automatically returns to DHCP. The new network is then tested by the Wi-Fi recovery module. The password is not stored in Home Assistant.",
+        "description": "The hub saves its Wi-Fi and IP settings, then tests the new WPA2 network using DHCP. A failed trial or power loss before confirmation restores the previous settings. Keep the old network available. First use adds a recovery step to the hub boot script. Home Assistant does not store the password.",
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
@@ -154,8 +154,14 @@
       "rejoin_failed": "Could not confirm the command write. Check Zigbee2MQTT and the M1S log before retrying.",
       "rejoin_mqtt_resume": "MQTT IO recovery unconfirmed. Check the service and Zigbee2MQTT before retrying.",
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
-      "wifi_invalid": "SSID-ul sau parola Wi-Fi nu sunt valide.",
-      "wifi_change_failed": "Schimbarea Wi-Fi nu a putut fi pornită. Verifică Telnet și instalarea modulului Wi-Fi recovery.",
+      "wifi_invalid": "Enter a 1–32 byte SSID and an 8–63 byte WPA2 passphrase without line breaks.",
+      "wifi_change_failed": "The hub did not confirm preparation. Check Telnet and free space. The integration did not authorize disconnection.",
+      "wifi_unsupported": "The hub cannot run the temporary test. Check its IPv4 manager, Wi-Fi module and wpa_cli access. The old network is unchanged.",
+      "wifi_backup_unsafe": "The current Wi-Fi, IP settings, gateway or rollback copy could not be verified. The change was blocked.",
+      "wifi_boot_failed": "Boot recovery could not be verified. The Wi-Fi change was blocked.",
+      "wifi_dhcp_unavailable": "No compatible DHCP script is available to apply the IP address and gateway. The current network was preserved.",
+      "wifi_worker_failed": "The hub did not confirm its local recovery process. The Wi-Fi trial was not authorized.",
+      "wifi_uncertain": "The final reply was lost. A trial may be in progress. Keep both networks available and check the hub address by MAC before retrying.",
       "network_manager_unavailable": "v0.21.7: network manager v0.9 could not be read. Check the Home Assistant log.",
       "network_confirmation_required": "Bifează confirmarea înainte de schimbarea adresei.",
       "network_manager_update_required": "Corecția managerului de rețea nu a putut fi verificată. Adresa nu a fost schimbată. / The network manager repair could not be verified. No address change was requested.",
@@ -177,7 +183,7 @@
       "rejoin_sent": "Rejoin command sent. Check pairing in Zigbee2MQTT.",
       "coordinator_only": "This Zigbee-only coordinator supports only network address and Wi-Fi configuration.",
       "no_managed_sounds": "No WAV files were found below /data/musics.",
-      "wifi_change_started": "Testul noii rețele Wi-Fi a fost pornit pe hub. Conexiunea poate cădea temporar. Hubul păstrează noua rețea numai după obținerea unui IPv4 proaspăt.",
+      "wifi_change_started": "Trial started. Keep both networks available. After SSID, DHCP address and gateway validation, find the new IP by MAC. A failed or interrupted trial restores the previous settings.",
       "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration."
     }
   },

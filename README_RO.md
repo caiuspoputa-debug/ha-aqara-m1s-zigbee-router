@@ -2,6 +2,10 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.44b2 · Schimbare Wi-Fi cu revenire automată (beta)
+
+[Versiunea beta](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44b2) păstrează modificările audio din 0.37.43. Pe un hub real au trecut verificările de citire. Schimbarea rețelei și întreruperile de alimentare au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
+
 ## Versiunea 0.37.43 · Reluarea radioului după repornirea Home Assistant
 
 Grupul audio exclude coordonatorul Zigbee dedicat când verifică dacă toate routerele s-au înregistrat. Dacă playerele selectate sunt pregătite, redarea poate începe după stabilizarea selecției. Rămâne limita de 30 de secunde pentru routerele care întârzie.
@@ -282,7 +286,7 @@ Pentru Routere, Media Player individual și grupul comun M1S Media Group, contro
 
 ## Administrarea rețelei
 
-Fluxul de configurare acceptă DHCP, adresă IPv4 statică în subnetul curent și schimbarea rețelei Wi-Fi prin modulul recovery instalat. Înainte de schimbarea Wi-Fi, hubul revine la DHCP și testează noua rețea. Parola Wi-Fi nu este salvată în Home Assistant. Schimbarea rețelei poate face temporar hubul indisponibil; folosește noua lui adresă după reconectare.
+Fluxul de configurare acceptă DHCP, adresă IPv4 statică în subnetul curent și testarea unei alte rețele Wi-Fi. Hubul verifică noul profil în memorie și păstrează o copie a configurației anterioare până la confirmarea locală. După succes folosește DHCP. Identifică noua adresă după MAC. Parola Wi-Fi nu se salvează în Home Assistant.
 
 ## Servicii disponibile
 

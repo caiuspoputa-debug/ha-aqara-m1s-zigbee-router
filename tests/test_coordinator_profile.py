@@ -218,6 +218,32 @@ class ProfileTests(unittest.TestCase):
 
 
 class OptionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wifi_change_uses_saved_identity_only_on_confirmation(self):
+        for role in ("router", "coordinator"):
+            flow, client = self.make_flow(role)
+            flow.async_show_form = lambda **kwargs: kwargs
+            mac = "02:00:00:00:00:42"
+            flow.config_entry.data[const.CONF_DEVICE_MAC] = mac
+            original = dict(flow.config_entry.data)
+            fields = {"ssid": "WiFi Test", "wifi_password": "sample-only"}
+            refused = await flow.async_step_change_wifi(fields)
+            self.assertEqual(refused["errors"]["base"], "wifi_confirmation_required")
+            client.start_wifi_change.assert_not_called()
+            started = await flow.async_step_change_wifi(dict(fields, confirm=True))
+            self.assertEqual(started["reason"], "wifi_change_started")
+            client.start_wifi_change.assert_called_once_with("WiFi Test", "sample-only", mac)
+            self.assertEqual(flow.config_entry.data, original)
+
+    async def test_wifi_specific_error_is_preserved(self):
+        flow, client = self.make_flow("router")
+        flow.async_show_form = lambda **kwargs: kwargs
+        client.start_wifi_change.side_effect = client_module.NetworkChangeError(
+            "wifi_backup_unsafe", "Backup rejected")
+        result = await flow.async_step_change_wifi(
+            {"ssid": "WiFi Test", "wifi_password": "sample-only", "confirm": True})
+        self.assertEqual(result["errors"]["base"], "wifi_backup_unsafe")
+        self.assertNotIn("sample-only", repr(result))
+
     def make_flow(self, role="coordinator", stored_role=None):
         item = entry(stored_role or role)
         client = Mock(zigbee_role=role)

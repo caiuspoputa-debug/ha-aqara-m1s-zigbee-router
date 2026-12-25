@@ -89,7 +89,7 @@
       },
       "change_wifi": {
         "title": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
-        "description": "Înainte de schimbarea rețelei, hubul revine automat la DHCP. Noua rețea este apoi testată prin modulul Wi-Fi recovery. Parola nu este salvată în Home Assistant. / Before changing networks, the hub automatically returns to DHCP. The new network is then tested by the Wi-Fi recovery module. The password is not stored in Home Assistant.",
+        "description": "Hubul salvează rețeaua și configurația IP, apoi testează noul Wi-Fi WPA2 cu DHCP. La eșec sau întreruperea alimentării înainte de confirmare, revine automat la configurația veche. Lasă rețeaua veche pornită. La prima utilizare se adaugă recuperarea în scriptul de pornire. Parola nu se salvează în Home Assistant.",
         "data": {
           "ssid": "SSID nou / New SSID",
           "wifi_password": "Parolă Wi-Fi nouă / New Wi-Fi password",
@@ -154,8 +154,14 @@
       "rejoin_failed": "Trimiterea nu a putut fi confirmată. Verifică Zigbee2MQTT și jurnalul M1S înainte să repeți.",
       "rejoin_mqtt_resume": "Repornirea MQTT IO nu a fost confirmată. Verifică serviciul și Zigbee2MQTT înainte să repeți comanda.",
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
-      "wifi_invalid": "SSID-ul sau parola Wi-Fi nu sunt valide.",
-      "wifi_change_failed": "Schimbarea Wi-Fi nu a putut fi pornită. Verifică Telnet și instalarea modulului Wi-Fi recovery.",
+      "wifi_invalid": "Introdu un SSID de 1–32 de octeți și o parolă WPA2 de 8–63 de octeți, fără rânduri noi.",
+      "wifi_change_failed": "Pregătirea testului Wi-Fi nu a fost confirmată. Verifică Telnet și spațiul liber pe hub. Integrarea nu a autorizat deconectarea.",
+      "wifi_unsupported": "Hubul nu permite testarea temporară. Verifică managerul IPv4, modulul Wi-Fi și accesul la wpa_cli. Rețeaua actuală se păstrează.",
+      "wifi_backup_unsafe": "Hubul nu a putut valida rețeaua actuală, adresa, gateway-ul sau copia de revenire. Schimbarea a fost blocată.",
+      "wifi_boot_failed": "Nu s-a putut verifica recuperarea la pornire. Schimbarea Wi-Fi a fost blocată.",
+      "wifi_dhcp_unavailable": "Lipsește un script DHCP compatibil pentru aplicarea adresei și a gateway-ului. Hubul a păstrat rețeaua curentă.",
+      "wifi_worker_failed": "Hubul nu a confirmat procesul local de recuperare. Testul Wi-Fi nu a fost autorizat.",
+      "wifi_uncertain": "Răspunsul final s-a pierdut. Testul poate fi în curs. Păstrează ambele rețele pornite și verifică adresa după MAC înainte să încerci din nou.",
       "network_manager_unavailable": "v0.21.7: managerul de rețea v0.9 nu a putut fi citit. Verifică jurnalul Home Assistant.",
       "network_confirmation_required": "Bifează confirmarea înainte de schimbarea adresei.",
       "network_manager_update_required": "Corecția managerului de rețea nu a putut fi verificată. Adresa nu a fost schimbată. / The network manager repair could not be verified. No address change was requested.",
@@ -177,7 +183,7 @@
       "rejoin_sent": "Comanda de rejoin a fost trimisă. Verifică asocierea în Zigbee2MQTT.",
       "coordinator_only": "Coordonatorul dedicat permite doar configurarea adresei IP și schimbarea rețelei Wi-Fi.",
       "no_managed_sounds": "Nu au fost găsite fișiere WAV în /data/musics.",
-      "wifi_change_started": "Testul noii rețele Wi-Fi a fost pornit pe hub. Conexiunea poate cădea temporar. Hubul păstrează noua rețea numai după obținerea unui IPv4 proaspăt.",
+      "wifi_change_started": "Testul este pornit. Păstrează ambele rețele active. După verificarea SSID-ului, a adresei DHCP și a gateway-ului, caută noul IP după MAC. La eșec sau oprire în timpul testului, hubul revine la vechea configurație.",
       "z2m_guard_unavailable": "Supravegherea nu este incarcata. Reincarca integrarea. / Reload the integration."
     }
   },

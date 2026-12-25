@@ -1,3 +1,15 @@
+# 0.37.44b2 · Compatibilitate Wi-Fi cu BusyBox 1.22.1
+
+- Compararea numelui rețelei folosește `length($0)` în awk. Verificarea se oprește dacă profilul sau numele lipsesc.
+- Înainte de deconectare, integrarea identifică și verifică scriptul DHCP care aplică adresa, gateway-ul și DNS-ul. Transmite calea prin opțiunea `-s` atât pentru test, cât și pentru revenirea la DHCP.
+- Versiunea păstrează excluderea coordonatorului dedicat la reluarea radioului și rezerva RT2 de cinci secunde.
+
+# 0.37.44b1 · Schimbare Wi-Fi cu recuperare locală
+
+- Înainte de deconectare, integrarea verifică MAC-ul, configurația activă și posibilitatea de revenire la pornire. Testul folosește un profil Wi-Fi temporar.
+- Hubul verifică asocierea, SSID-ul, adresa primită prin DHCP și accesul la gateway. La eșec sau întrerupere înainte de confirmare, revine la configurația anterioară.
+- Se păstrează excluderea coordonatorului dedicat la reluarea radioului, verificarea routerelor lipsă, sincronizarea și rezerva RT2 din 0.37.43.
+
 # v0.37.43 — Reluarea radioului fără așteptarea coordonatorului Zigbee
 
 - La reluarea automată a radioului după repornirea Home Assistant, grupul exclude din numărătoare coordonatorul Zigbee dedicat. În 0.37.42, grupul putea aștepta 30 de secunde chiar dacă toate playerele selectate erau pregătite.

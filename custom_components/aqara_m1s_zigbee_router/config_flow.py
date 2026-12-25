@@ -548,9 +548,12 @@ class AqaraM1SZigbeeRouterOptionsFlow(
                         self._client.start_wifi_change,
                         user_input["ssid"],
                         user_input["wifi_password"],
+                        self.config_entry.data.get(CONF_DEVICE_MAC, ""),
                     )
                 except ValueError:
                     errors["base"] = "wifi_invalid"
+                except NetworkChangeError as err:
+                    errors["base"] = err.error_key
                 except (OSError, RuntimeError, TimeoutError):
                     errors["base"] = "wifi_change_failed"
                 else:

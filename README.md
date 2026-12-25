@@ -2,6 +2,10 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.44b2 · Wi-Fi change with automatic rollback (beta)
+
+This [beta](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44b2) keeps the 0.37.43 audio changes. Read-only checks passed on a physical hub. Network changes and power interruptions were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).
+
 ## Version 0.37.43 · Restoring radio playback after a Home Assistant restart
 
 The audio group now excludes dedicated Zigbee coordinators when counting expected audio routers. Once the selection settles and all selected players are ready, playback can start. The 30-second fallback remains available for missing routers.
@@ -272,7 +276,7 @@ For Routers, the individual Media Player and the shared M1S Media Group, volume 
 
 ## Network management
 
-The configuration flow supports DHCP, a static IPv4 address on the current subnet and a Wi-Fi network change through the installed recovery module. Before changing Wi-Fi, the hub returns to DHCP and tests the new network. The Wi-Fi password is not stored in Home Assistant. A network change can temporarily make the hub unavailable; use its new address when it reconnects.
+The configuration flow supports DHCP, static IPv4 on the current subnet and a temporary Wi-Fi trial. The hub retains its previous settings until the new association, lease and local gateway pass verification. On success, find the new DHCP address by MAC. Home Assistant does not store the Wi-Fi password.
 
 ## Available services
 
