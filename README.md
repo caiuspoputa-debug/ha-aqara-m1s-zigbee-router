@@ -2,6 +2,12 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.48 · Automatic MQTT IO restart on routers
+
+Changing the shared MQTT server, port, username or password restarts only the enabled MQTT IO service on affected routers. Hubs stay up. The dedicated coordinator is excluded.
+
+If you saved the broker on an earlier version, the first sync checks whether its file is newer than the running service's configuration. After a restart, the integration checks the router log for a new connection and initial publication. Watch **MQTT configuration** and test a physical button separately. Active audio alerts and UART maintenance can defer a restart. The integration retries after at least 60 seconds.
+
 ## 0.37.47 · Optional Wi-Fi boot trial
 
 Only Coordinator can try a new network once at boot. The options dialog reports why it rolled back when the coordinator returns to its configured address. **Last Wi-Fi boot trial** reads the result again. Routers use the same Wi-Fi script as 0.37.46. Validation was local with simulated hardware. Review the [requirements and recovery procedure (RO)](docs/WIFI_BOOT_RO.md) before starting a trial.

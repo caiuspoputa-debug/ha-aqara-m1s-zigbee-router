@@ -2,6 +2,12 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.48 · Repornire automată MQTT IO pe routere
+
+După ce salvezi un server, port, utilizator sau o parolă diferită în **MQTT comun**, integrarea repornește doar serviciul MQTT IO activ pe fiecare router afectat. Huburile rămân pornite. Coordonatorul dedicat este exclus.
+
+Dacă ai salvat deja brokerul în versiunea anterioară, la prima sincronizare integrarea verifică dacă fișierul brokerului este mai nou decât configurația folosită de serviciu. După o repornire, verifică în jurnalul routerului reconectarea și publicarea inițială. Urmărește senzorul **MQTT configuration** și testează butonul fizic. O alertă audio sau mentenanța UART poate amâna repornirea. Integrarea reîncearcă după cel puțin 60 de secunde.
+
 ## 0.37.47 · Test Wi-Fi la pornire
 
 Pentru Only Coordinator poți alege o singură pornire de probă. Fereastra de configurare afișează motivul eșecului când coordonatorul revine la adresa cunoscută. Opțiunea **Ultimul test Wi-Fi la pornire** permite recitirea rezultatului. Routerele folosesc același script Wi-Fi ca în 0.37.46. Testele au fost simulate local. Citește [condițiile, recuperarea și limitele](docs/WIFI_BOOT_RO.md) înainte de a porni testul.

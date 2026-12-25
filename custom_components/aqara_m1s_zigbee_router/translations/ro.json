@@ -55,7 +55,7 @@
           "finish": "Finalizare și închidere / Finish and close",
           "change_wifi": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
           "network_address": "Adresă de rețea / Network address",
-          "shared_mqtt": "MQTT comun - toate huburile",
+          "shared_mqtt": "MQTT comun - routere M1S",
           "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision",
           "wifi_last_boot": "Ultimul test Wi-Fi la pornire"
         }
@@ -126,8 +126,8 @@
         "title": "Adresă confirmată / Address confirmed"
       },
       "shared_mqtt": {
-        "title": "MQTT comun pentru toate huburile",
-        "description": "Se aplica tuturor huburilor Router si Coordinator din aceasta instalare HA. Foloseste acelasi broker ca integrarea MQTT din Home Assistant si o adresa accesibila huburilor (nu localhost sau core-mosquitto). TCP fara TLS. Parola goala pastreaza parola salvata. Cont obligatoriu, caractere ASCII, maximum 80 caractere cumulat utilizator + parola. Huburile offline vor fi sincronizate la revenire. Starea apare in senzorul MQTT configuration; applied confirma configuratia, nu livrarea mesajelor.",
+        "title": "MQTT comun pentru routerele M1S",
+        "description": "Folosește brokerul integrării MQTT din Home Assistant, la o adresă accesibilă routerelor M1S, prin TCP fără TLS. La schimbarea serverului, portului, utilizatorului sau parolei, fiecare router cu MQTT IO activ repornește doar acest serviciu. Routerele offline se sincronizează la reconectare. Coordonatorul dedicat este exclus. Cont obligatoriu, maximum 80 de caractere ASCII în total pentru utilizator și parolă. Lasă parola goală pentru a o păstra. Senzorul MQTT configuration arată progresul. Verifică separat evenimentele butoanelor.",
         "data": {
           "host": "Server MQTT",
           "port": "Port",

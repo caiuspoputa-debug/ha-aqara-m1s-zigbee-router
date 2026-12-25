@@ -47,7 +47,16 @@ class WrapperTests(unittest.TestCase):
     def test_coordinator_never_receives_a_command(self):
         client = self.client(zigbee_role="coordinator")
         self.assertEqual(topic.ensure_router_mqtt_topic(client), "not_used")
+        self.assertEqual(topic.ensure_router_mqtt_topic(client, broker_config=b'test'), "not_used")
         client.run_isolated_commands.assert_not_called()
+
+    def test_credentials_use_bounded_lines_and_require_application(self):
+        client = self.client(run_isolated_commands=Mock(return_value="M1S_ROUTER_TOPIC_SYNC_NOT_USED"))
+        with self.assertRaises(RuntimeError):
+            topic.ensure_router_mqtt_topic(client, broker_config=b'BROKER_HOST=test\n' + b'x' * 600)
+        commands = client.run_isolated_commands.call_args.args[0]
+        self.assertLess(max(map(len, commands)), 512)
+        self.assertNotIn("BROKER_HOST=test", "\n".join(commands))
 
     def test_disabled_or_unconfirmed_agent_is_not_enabled(self):
         client = self.client(mqtt_io_confirmed=False)
@@ -129,12 +138,18 @@ printf '%s\n' "${TEST_LISTENER:-}"
         self.write_executable(self.base / "mqtt_io_service.sh", """#!/bin/sh
 root="$M1S_TOPIC_SYNC_ROOT"
 case "$1" in
-status) [ "${TEST_RUNNING:-1}" = 1 ] ;;
+status)
+    [ "${TEST_RUNNING:-1}" = 1 ] || exit 1
+    echo "${TEST_STATUS:-ROUTER_MQTT_IO_RUNNING supervisor=10 daemon=11}"
+    ;;
 restart)
     echo restart >> "$root/restarts"
     [ "${TEST_RESTART_FAIL:-0}" = 0 ] || exit 1
     if [ "${TEST_UPDATE_TOPIC:-1}" = 1 ]; then
-        printf 'TOPIC_ID=%s\n' "${M1S_EXPECTED_IPV4##*.}" > "$root/tmp/m1s_router_mqtt_io_runtime.conf"
+        # Like the kit resolver, rebuild the runtime file even for a fixed topic.
+        . "$root/data/m1s_router/mqtt_io.conf"
+        case "$TOPIC_ID" in AUTO|auto|'') TOPIC_ID="${M1S_EXPECTED_IPV4##*.}";; esac
+        printf 'TOPIC_ID=%s\n' "$TOPIC_ID" > "$root/tmp/m1s_router_mqtt_io_runtime.conf"
     fi
     if [ "${TEST_FRESH_LOG:-1}" = 1 ]; then
         echo 'MQTT connected and command topics subscribed' >> "$root/tmp/m1s_router_mqtt_io.log"
@@ -161,6 +176,136 @@ esac
 
     def assert_not_restarted(self):
         self.assertFalse((self.root / "restarts").exists())
+
+    def broker_fixture(self):
+        button = self.root / "data/m1s_button"
+        button.mkdir()
+        self.broker = button / "m1s_button.conf"
+        self.broker.write_text("BROKER_HOST=old\n")
+        self.write_executable(button / "m1s_mqtt_publish.sh", "#!/bin/sh\n")
+        self.runtime.write_text("TOPIC_ID=210\n")
+        self.profile = b"BROKER_HOST=192.0.2.50\nBROKER_PORT=1883\nMQTT_USERNAME=test\nMQTT_PASSWORD='sample;123'\n"
+        self.pending = self.root / "tmp/m1s_router_mqtt_reload.pending"
+
+    def push(self, profile=None, **changes):
+        def execute(commands, timeout):
+            result = subprocess.run(
+                [*self.args[:-1], "-s"], input="\n".join(commands) + "\n",
+                env=dict(self.environment, **changes), capture_output=True, text=True, timeout=15)
+            self.assertNotIn("sample;123", result.stdout + result.stderr)
+            return result.stdout
+        client = types.SimpleNamespace(host="192.168.0.210", zigbee_role="router",
+                                       mqtt_io_confirmed=True, run_isolated_commands=execute)
+        return topic.ensure_router_mqtt_topic(client, broker_config=profile or self.profile)
+
+    def test_broker_change_same_topic_retry_unchanged_and_credential_rotation(self):
+        self.broker_fixture()
+        self.assertEqual(self.push(), "repaired")
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.broker.read_bytes(), self.profile)
+        self.assertEqual(self.push(), "ready")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+        current = self.profile
+        for old, new in [(b"1883", b"1884"), (b"test", b"user"), (b"sample", b"new-password")]:
+            updated = current.replace(old, new)
+            self.assertEqual(self.push(updated), "repaired")
+            self.assertEqual((self.broker.parent / "m1s_button.conf.before_shared").read_bytes(), current)
+            self.assertEqual(self.push(updated), "ready")
+            current = updated
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n" * 4)
+
+    def test_broker_and_ip_change_only_restart_once(self):
+        self.broker_fixture()
+        self.runtime.write_text("TOPIC_ID=120\n")
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual(self.runtime.read_text(), "TOPIC_ID=210\n")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_upgrade_recovers_when_previous_integration_only_saved_file(self):
+        self.broker_fixture()
+        self.broker.write_bytes(self.profile)
+        os.utime(self.runtime, (10000, 10000))
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual(self.push(), "ready")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_manual_topic_gets_broker_reload_without_changing_id(self):
+        self.broker_fixture()
+        self.conf.write_text("MQTT_IO_ENABLED=1\nTOPIC_ID=106\n")
+        self.runtime.write_text("TOPIC_ID=106\n")
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual(self.runtime.read_text(), "TOPIC_ID=106\n")
+        self.assertEqual(self.push(), "broker_only")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_coordinator_and_wrong_device_never_receive_credentials(self):
+        self.broker_fixture()
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_CURRENT_IP="192.168.0.99")
+        folder = self.root / "data/m1s_coordinator"
+        folder.mkdir()
+        (folder / "dedicated_mode").touch()
+        with self.assertRaises(RuntimeError):
+            self.push()
+        self.assertEqual(self.broker.read_text(), "BROKER_HOST=old\n")
+        self.assert_not_restarted()
+
+    def test_optional_agent_stays_disabled(self):
+        self.broker_fixture()
+        self.conf.write_text("MQTT_IO_ENABLED=0\nTOPIC_ID=AUTO\n")
+        self.assertEqual(self.push(), "broker_only")
+        self.assertEqual(self.broker.read_bytes(), self.profile)
+        self.assert_not_restarted()
+        self.assertFalse(self.pending.exists())
+
+    def test_broker_saved_during_alert_is_reloaded_when_idle(self):
+        self.broker_fixture()
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_LISTENER="tcp 0 0 0.0.0.0:12347 0.0.0.0:* LISTEN")
+        self.assert_not_restarted()
+        self.assertEqual(self.broker.read_bytes(), self.profile)
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.push(), "repaired")
+        self.assertFalse(self.pending.exists())
+
+    def test_failed_service_retry_with_identical_profile(self):
+        self.broker_fixture()
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_RESTART_FAIL="1")
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n" * 2)
+
+    def test_late_publication_without_restart_loop(self):
+        self.broker_fixture()
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_FRESH_LOG="0")
+        with self.log.open("a") as log:
+            log.write("MQTT connected and command topics subscribed\n")
+        with self.assertRaises(RuntimeError):
+            self.push()
+        with self.log.open("a") as log:
+            log.write("initial state, lux and telemetry published\n")
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+        self.assertFalse(self.pending.exists())
+
+    def test_waiting_supervisor_does_not_confirm_or_repeat_reload(self):
+        self.broker_fixture()
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                self.push(TEST_STATUS="ROUTER_MQTT_IO_WAITING supervisor=10")
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_partial_config_does_not_change_live_broker(self):
+        self.broker_fixture()
+        result = self.run_script(M1S_BROKER_DATA="YmFk", M1S_BROKER_SUM="incorrect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.broker.read_text(), "BROKER_HOST=old\n")
+        self.assert_not_restarted()
+        self.assertFalse(list(self.broker.parent.glob(".mqtt.*")))
 
     def test_ip_change_repairs_topic_and_confirms_new_publication(self):
         result = self.run_script()
@@ -315,14 +460,22 @@ class CoordinatorRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await coordinator._mqtt_task
         self.assertEqual(coordinator.mqtt_sync_state, "applied")
 
-    async def test_shared_configuration_is_applied_before_recovery(self):
-        coordinator, _ = self.coordinator(settings={"host": "192.168.0.20"})
-        order = []
-        with patch.object(self.support.shared_mqtt, "apply_to_hub", side_effect=lambda *_: order.append("settings")), \
-             patch.object(self.topic_module, "ensure_router_mqtt_topic", side_effect=lambda *_: order.append("topic")):
+    async def test_shared_configuration_and_topic_are_reconciled_once(self):
+        settings = dict(host="192.0.2.50", port=1883, username="test", password="sample")
+        coordinator, manager = self.coordinator(settings=settings)
+        with patch.object(self.topic_module, "ensure_router_mqtt_topic", return_value="repaired") as repair:
             await coordinator._async_update_data()
             await coordinator._mqtt_task
-        self.assertEqual(order, ["settings", "topic"])
+            await coordinator._async_update_data()
+            repair.assert_called_once()
+            self.assertIn(b"BROKER_HOST=192.0.2.50\n", repair.call_args.kwargs["broker_config"])
+            manager.revision += 1
+            manager.settings = dict(settings, host="192.0.2.51")
+            await coordinator._async_update_data()
+            await coordinator._mqtt_task
+            self.assertEqual(repair.call_count, 2)
+            self.assertIn(b"BROKER_HOST=192.0.2.51\n", repair.call_args.kwargs["broker_config"])
+        self.assertEqual(coordinator.mqtt_sync_state, "applied")
 
     async def test_legacy_disabled_agent_does_not_schedule_recovery(self):
         coordinator, _ = self.coordinator(confirmed=False)

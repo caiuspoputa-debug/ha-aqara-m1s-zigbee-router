@@ -165,7 +165,7 @@ class AqaraM1SRouterCoordinator(DataUpdateCoordinator[dict]):
         try:
             if manager.settings:
                 await self.hass.async_add_executor_job(apply_to_hub, self.client, dict(manager.settings))
-            if getattr(self.client, "mqtt_io_confirmed", False):
+            elif getattr(self.client, "mqtt_io_confirmed", False):
                 from .router_mqtt_topic import ensure_router_mqtt_topic
                 await self.hass.async_add_executor_job(ensure_router_mqtt_topic, self.client)
         except Exception:

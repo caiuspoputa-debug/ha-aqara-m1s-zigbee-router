@@ -1,3 +1,13 @@
+# 0.37.48 · Repornire automată MQTT IO pe routerele M1S
+
+- Schimbarea serverului MQTT, a portului, a utilizatorului sau a parolei repornește serviciul activ din `/data/m1s_router/mqtt_io_service.sh`, chiar dacă topicul a rămas același. Hubul rămâne pornit.
+- Dacă brokerul a fost salvat de o versiune anterioară, integrarea reîncarcă setările când fișierul brokerului este mai nou decât configurația de rulare.
+- La schimbarea simultană a brokerului și a IP-ului, o singură repornire aplică ambele modificări. Topicurile fixe se păstrează. Salvarea acelorași setări pe un router sincronizat nu declanșează altă repornire.
+- După repornire, integrarea verifică procesul, topicul, reconectarea și publicarea inițială. Dacă lipsesc confirmări, reîncearcă după cel puțin 60 de secunde. Routerele offline se sincronizează când revin.
+- Coordonatorul dedicat și serviciile MQTT IO dezactivate rămân excluse de la repornire. Sunt păstrate protecțiile pentru alertele audio și mentenanța UART.
+
+Pentru instalare manuală, extrage folderul `custom_components` din `M1S-0.37.48-MQTT-IO.zip` în directorul de configurare Home Assistant și repornește Home Assistant. Verifică senzorul **MQTT configuration** și evenimentele butonului fizic pe fiecare router.
+
 # 0.37.47 · Test Wi-Fi la pornire pentru Only Coordinator
 
 - Opțiunea **Test la pornire** pregătește o singură încercare pe o rețea WPA2 diferită, înainte de pornirea serviciilor Wi-Fi Aqara. Activarea întrerupe temporar conexiunea Zigbee2MQTT.

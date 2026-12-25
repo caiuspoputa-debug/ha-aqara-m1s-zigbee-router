@@ -2,6 +2,7 @@
 import asyncio
 import ast
 import importlib.util
+import os
 import pathlib
 import subprocess
 import sys
@@ -24,6 +25,7 @@ for name in ('homeassistant', 'homeassistant.helpers', 'homeassistant.helpers.st
     sys.modules[name] = types.ModuleType(name)
 sys.modules['homeassistant.helpers.storage'].Store = Store
 sys.modules['m1stest.const'].DOMAIN = 'aqara_m1s_zigbee_router'
+sys.modules['m1stest'].__path__ = [str(ROOT / 'custom_components/aqara_m1s_zigbee_router')]
 spec = importlib.util.spec_from_file_location('m1stest.shared_mqtt', ROOT / 'custom_components/aqara_m1s_zigbee_router/shared_mqtt.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -74,16 +76,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_atomic_shell_write_backup_and_idempotence(self):
         with tempfile.TemporaryDirectory(dir=ROOT.parent) as directory:
-            root = pathlib.Path(directory)
+            root = pathlib.Path(directory)/'data/m1s_button'
+            root.mkdir(parents=True)
+            (pathlib.Path(directory)/'tmp').mkdir()
+            fake = pathlib.Path(directory)/'ifconfig'
+            fake.write_text('#!/bin/sh\necho "inet addr:192.0.2.42"\n', newline='\n')
+            fake.chmod(0o755)
             config = root / 'm1s_button.conf'
             config.write_text('OLD=1\n')
             (root / 'm1s_mqtt_publish.sh').write_text('#!/bin/sh\n')
             (root / 'm1s_mqtt_publish.sh').chmod(0o700)
             unix = shell_path(root)
             class Client:
-                def run_command(self, command, **kwargs):
-                    command = command.replace('/data/m1s_button', unix)
-                    result = subprocess.run(shell_command('-c', command), capture_output=True, text=True)
+                host = '192.0.2.42'
+                def run_isolated_commands(self, commands, **kwargs):
+                    folder = shell_path(directory)
+                    env = dict(os.environ, M1S_TOPIC_SYNC_ROOT=folder, PATH=folder + ':/usr/bin:/bin')
+                    args = shell_command('-s')
+                    result = subprocess.run(args, input='\n'.join(commands)+'\n', env=env,
+                                            capture_output=True, text=True, timeout=15)
                     if result.returncode:
                         raise RuntimeError(result.stderr)
                     return result.stdout
@@ -99,7 +110,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_hub_runtime_is_failure(self):
         class Client:
-            def run_command(self, *args, **kwargs): return ''
+            host = '192.0.2.42'
+            def run_isolated_commands(self, *args, **kwargs): return ''
         with self.assertRaises(RuntimeError): module.apply_to_hub(Client(), SETTINGS)
 
     async def test_sync_failure_retry_and_recovery(self):

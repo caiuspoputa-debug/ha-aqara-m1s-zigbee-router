@@ -55,7 +55,7 @@
           "finish": "Finalizare și închidere / Finish and close",
           "change_wifi": "Schimbă rețeaua Wi-Fi / Change Wi-Fi network",
           "network_address": "Adresă de rețea / Network address",
-          "shared_mqtt": "Shared MQTT - all hubs",
+          "shared_mqtt": "Shared MQTT - M1S routers",
           "z2m_supervision": "Supraveghere Zigbee2MQTT / Zigbee2MQTT supervision",
           "wifi_last_boot": "Last Wi-Fi boot trial"
         }
@@ -126,8 +126,8 @@
         "title": "Adresă confirmată / Address confirmed"
       },
       "shared_mqtt": {
-        "title": "Shared MQTT for all hubs",
-        "description": "Applies to every Router and Coordinator hub in this HA installation. Use the same broker as Home Assistant MQTT and an address reachable from hubs (not localhost or core-mosquitto). Plain TCP only. Leave password blank to retain the saved password. Credentials required, printable ASCII, username + password at most 80 characters. Offline hubs sync when back online. MQTT configuration sensor reports progress; applied confirms configuration, not message delivery.",
+        "title": "Shared MQTT for M1S routers",
+        "description": "Use the same broker as Home Assistant MQTT, with an address reachable from the M1S routers over plain TCP. Changing the server, port, username or password restarts only MQTT IO on routers where it is enabled. Offline routers sync when they reconnect. The dedicated coordinator is excluded. Credentials are required, with up to 80 printable ASCII characters in total. Leave the password blank to keep it. The MQTT configuration sensor shows progress. Check button events separately.",
         "data": {
           "host": "Server MQTT",
           "port": "Port",

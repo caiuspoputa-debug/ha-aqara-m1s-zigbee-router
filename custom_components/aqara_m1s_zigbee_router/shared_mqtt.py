@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import shlex
 import time
 
@@ -53,30 +52,16 @@ def probe_broker(settings):
 
 
 def apply_to_hub(client, settings):
-    """Back up and atomically replace only the existing MQTT configuration."""
+    """Apply the common profile and confirm the enabled router agent's reload."""
     if getattr(client, "zigbee_role", "router") == "coordinator":
         return
     names = {"host": "BROKER_HOST", "port": "BROKER_PORT", "username": "MQTT_USERNAME", "password": "MQTT_PASSWORD"}
     content = "".join(f"{names[k]}={shlex.quote(str(settings[k]))}\n" for k in names)
-    payload = base64.b64encode(content.encode()).decode()
-    command = (
-        "( umask 077; f=/data/m1s_button/m1s_button.conf; "
-        "test -f \"$f\" && test -x /data/m1s_button/m1s_mqtt_publish.sh || exit 1; "
-        "t=$(mktemp /data/m1s_button/.mqtt.XXXXXX) || exit 1; "
-        "trap 'rm -f \"$t\"' EXIT; "
-        f"printf '%s' '{payload}' | base64 -d > \"$t\" || exit 1; "
-        "sh -n \"$t\" || exit 1; "
-        "if cmp -s \"$t\" \"$f\"; then echo M1S_MQTT_SYNC_OK; exit 0; fi; "
-        "cp -p \"$f\" \"$f.before_shared\" && chmod 600 \"$f.before_shared\" && "
-        "chmod 600 \"$t\" && mv \"$t\" \"$f\" || exit 1; "
-        "if [ -x /data/m1s_coordinator/mqtt_io_service.sh ]; then "
-        "/data/m1s_coordinator/mqtt_io_service.sh restart "
-        ">/tmp/m1s_mqtt_io_config_restart.log 2>&1 || exit 1; fi; "
-        "echo M1S_MQTT_SYNC_OK )"
-    )
-    output = client.run_command(command, timeout=12)
-    if "M1S_MQTT_SYNC_OK" not in output.splitlines():
-        raise RuntimeError("MQTT configuration not applied")
+    # Commit and reload in a single guarded session. A second topic pass
+    # could accept a still-running daemon which holds the old broker in RAM.
+    from .router_mqtt_topic import ensure_router_mqtt_topic
+
+    return ensure_router_mqtt_topic(client, broker_config=content.encode("ascii"))
 
 
 class SharedMQTT:
