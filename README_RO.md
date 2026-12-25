@@ -2,9 +2,9 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
-## 0.37.45 · Conectare Wi-Fi nativă Aqara
+## 0.37.46 · Transfer Telnet verificat pentru schimbarea Wi-Fi
 
-Hubul salvează rețeaua și configurația IPv4 înainte de conectarea prin clientul nativ Aqara. Recuperarea rămâne activă până la verificarea SSID-ului, a adresei DHCP și a gateway-ului. Întreruperile de alimentare și repornirea serviciului Wi-Fi au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
+Clientul verifică fiecare pachet de maximum șapte linii și scriptul complet înainte să pregătească schimbarea Wi-Fi. Poate retransmite datele fără să repete comenzile de pregătire sau de pornire. Transferul a fost testat pe un M1S în memorie, cu date fictive. Schimbarea rețelei și întreruperea alimentării au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
 
 ## Versiunea 0.37.43 · Reluarea radioului după repornirea Home Assistant
 
@@ -164,9 +164,9 @@ Ceasul comun de 35 ms, blocurile de 105 ms, istoria PCM, preumplerea, bufferele,
    pachetul și copiază folderul `custom_components/aqara_m1s_zigbee_router` în
    `/config/custom_components/aqara_m1s_zigbee_router`, înlocuind fișierele vechi.
    Nu crea încă un folder `custom_components` în interiorul celui existent.
-2. Repornește Home Assistant pentru încărcarea **0.37.45**. Reîncărcarea YAML
+2. Repornește Home Assistant pentru încărcarea **0.37.46**. Reîncărcarea YAML
    singură nu încarcă noul cod al integrării.
-3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.45` și
+3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.46` și
    dacă Home Assistant încarcă integrarea fără erori.
 
 Păstrează intrările integrării, identitatea huburilor și dispozitivele Zigbee

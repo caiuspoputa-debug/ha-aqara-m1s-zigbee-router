@@ -1,3 +1,10 @@
+# 0.37.46 · Transfer Telnet verificat pentru schimbarea Wi-Fi
+
+- Trimite cel mult șapte linii pe pachet și verifică numărul, lungimea și suma de control pentru fiecare pachet. Verifică și întregul script decodat.
+- Retransmite pachetul neconfirmat. Dacă sesiunea se întrerupe, reia transferul în memorie pe o conexiune nouă. Comenzile de pregătire și pornire nu se repetă automat.
+- Afișează o eroare specifică la epuizarea încercărilor. Scriptul de conectare nativă și recuperare de la pornire rămâne identic cu cel din 0.37.45.
+- [Probe pe M1S și limitele testării](docs/WIFI_RO.md). Testele pe hub au vizat exclusiv transferul în memorie cu date fictive.
+
 # 0.37.45 · Conectare Wi-Fi nativă Aqara
 
 - Hubul salvează și verifică profilul anterior și configurația IP înainte să modifice proprietățile persistente sau să ceară conectarea prin `mbasis_cli`.

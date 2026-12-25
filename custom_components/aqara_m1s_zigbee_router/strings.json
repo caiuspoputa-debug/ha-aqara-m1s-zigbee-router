@@ -155,6 +155,7 @@
       "rejoin_mqtt_resume": "MQTT IO recovery unconfirmed. Check the service and Zigbee2MQTT before retrying.",
       "wifi_confirmation_required": "Bifează confirmarea înainte de schimbarea rețelei Wi-Fi.",
       "wifi_invalid": "Enter a 1–32 byte SSID and an 8–63 byte WPA2 passphrase without line breaks.",
+      "wifi_transfer_failed": "The Telnet transfer could not be verified after several attempts. The Wi-Fi change did not start. Check the connection to the hub.",
       "wifi_change_failed": "The hub did not confirm preparation. Check Telnet and free space. The integration did not authorize disconnection.",
       "wifi_unsupported": "Native Aqara Wi-Fi requires a compatible IPv4 manager, Wi-Fi module, mbasis_cli and wpa_cli. The current network was preserved.",
       "wifi_same_ssid": "Choose a different SSID. On the same SSID the hub cannot verify that the new key was used.",

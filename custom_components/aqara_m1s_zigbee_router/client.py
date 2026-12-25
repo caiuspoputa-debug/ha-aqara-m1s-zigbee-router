@@ -81,6 +81,49 @@ WONT = 252
 WILL = 251
 
 
+WIFI_LINE_BYTES = 384
+WIFI_PACKET_LINES = 7
+WIFI_TRANSFER_ATTEMPTS = 3
+
+
+def _wifi_checksum(data: bytes) -> str:
+    """Compare transfer integrity with the md5sum applet available on M1S."""
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def _wifi_ack_command(label: str, var: str, *, decode: bool) -> str:
+    pipeline = "base64 -d|" if decode else ""
+    return (
+        f"printf '\\n{label}:%s:%s\\n' \"${{#{var}}}\" "
+        f"\"$(printf %s \"${var}\"|{pipeline}md5sum|cut -d' ' -f1)\""
+    )
+
+
+def _wifi_packets(script: bytes) -> list[tuple[str, str]]:
+    """Build idempotent in-memory packets, then verify the decoded script."""
+    encoded = base64.b64encode(script).decode("ascii")
+    size = WIFI_LINE_BYTES * WIFI_PACKET_LINES
+    packets = []
+    variables = []
+    for index, offset in enumerate(range(0, len(encoded), size)):
+        block = encoded[offset:offset + size]
+        var = f"m1s_b{index}"
+        variables.append(f"${{{var}}}")
+        # Always overwrite this packet's first line. Repeating an ACK-lost
+        # packet must not append its bytes to the previous copy.
+        lines = [f"{var}='{block[:WIFI_LINE_BYTES]}'"]
+        for pos in range(WIFI_LINE_BYTES, len(block), WIFI_LINE_BYTES):
+            lines.append(f"{var}=${var}'{block[pos:pos + WIFI_LINE_BYTES]}'")
+        # Echoed commands contain the format string, never the expected hash.
+        lines[-1] += ";" + _wifi_ack_command(f"B{index}", var, decode=False)
+        ack = f"B{index}:{len(block)}:{_wifi_checksum(block.encode('ascii'))}"
+        packets.append(("\n".join(lines), ack))
+    assemble = 'm1s_part="' + "".join(variables) + '"\n'
+    assemble += _wifi_ack_command("WIFI_DATA", "m1s_part", decode=True)
+    packets.append((assemble, f"WIFI_DATA:{len(encoded)}:{_wifi_checksum(script)}"))
+    return packets
+
+
 class NetworkChangeError(RuntimeError):
     """Network change failed with a user-facing Home Assistant error key."""
 
@@ -591,10 +634,34 @@ class AqaraM1SClient:
         if "__M1S_NETWORK_DHCP_SCHEDULED__" not in output:
             raise RuntimeError("Hub did not schedule DHCP mode")
 
+    def _transfer_wifi_script_locked(self, script: bytes) -> None:
+        """Retry only volatile transfer, before sending credentials or preparing Wi-Fi."""
+        packets = _wifi_packets(script)
+        for connection in range(WIFI_TRANSFER_ATTEMPTS):
+            try:
+                for command, ack in packets:
+                    for _ in range(WIFI_TRANSFER_ATTEMPTS):
+                        out = self._run_command_locked(command, timeout=8)
+                        if ack in out.splitlines():
+                            break
+                    else:
+                        raise NetworkChangeError(
+                            "wifi_transfer_failed", "Wi-Fi packet verification failed"
+                        )
+                return
+            except OSError as err:
+                # A missing Telnet end marker may leave an incomplete shell
+                # command. A new session is empty, so replay from packet zero.
+                self._close_locked()
+                if connection + 1 == WIFI_TRANSFER_ATTEMPTS:
+                    raise NetworkChangeError(
+                        "wifi_transfer_failed", "Wi-Fi transport unavailable"
+                    ) from err
+
     def start_wifi_change(self, ssid: str, password: str, expected_mac: str) -> None:
         """Arm a local rollback before authorizing a single Wi-Fi trial.
 
-        Use a private session without command retries. Even the final request
+        Only the in-memory file transfer may be retried. The final request
         can lose its response when wlan0 disconnects. Never replay it.
         """
         if not ssid or not password or any(c in ssid + password for c in "\x00\r\n"):
@@ -609,35 +676,26 @@ class AqaraM1SClient:
         script = Path(__file__).with_name("wifi_transaction.sh").read_text(
             encoding="utf-8"
         ).encode()
-        # The hub has md5sum. This checks for truncated Telnet transfers.
-        def digest(data: bytes) -> str:
-            return hashlib.md5(data, usedforsecurity=False).hexdigest()
-
         token = secrets.token_hex(12)
-        encoded = base64.b64encode(script).decode("ascii")
-        commands = ["umask 077; m1s_part=''"]
-        for i in range(0, len(encoded), 384):
-            commands.append(f"m1s_part=$m1s_part'{encoded[i:i+384]}'")
         stage = (
+            "umask 077\n"
             f"w=/tmp/m1s_trial_{token}\n"
             'if mkdir "$w"; then\n'
             '  if printf %s "$m1s_part" | base64 -d > "$w/run" &&\n'
-            f'     [ "$(md5sum "$w/run" | cut -d " " -f 1)" = {digest(script)} ] &&\n'
+            f'     [ "$(md5sum "$w/run" | cut -d " " -f 1)" = {_wifi_checksum(script)} ] &&\n'
             f'     printf %s {base64.b64encode(name).decode()} | base64 -d > "$w/ssid" &&\n'
             f'     printf %s {base64.b64encode(key).decode()} | base64 -d > "$w/pass" &&\n'
-            f'     [ "$(md5sum "$w/ssid" | cut -d " " -f 1)" = {digest(name)} ] &&\n'
-            f'     [ "$(md5sum "$w/pass" | cut -d " " -f 1)" = {digest(key)} ]; then\n'
+            f'     [ "$(md5sum "$w/ssid" | cut -d " " -f 1)" = {_wifi_checksum(name)} ] &&\n'
+            f'     [ "$(md5sum "$w/pass" | cut -d " " -f 1)" = {_wifi_checksum(key)} ]; then\n'
             f'    /bin/sh "$w/run" prepare {token} {mac} || rm -r "$w"\n'
             '  else rm -r "$w"; fi\n'
             "fi"
         )
-        # Batch short shell lines, keeping each interactive input below the
-        # BusyBox line limit and the entire transfer on the same connection.
+        # Keep prepare and start outside the retry boundary, even on timeout.
         session = type(self)(self.host, self.port, self.username, self.password, self.timeout)
         try:
             with session._lock:
-                for i in range(0, len(commands), 10):
-                    session._run_command_locked("\n".join(commands[i:i+10]), timeout=12)
+                session._transfer_wifi_script_locked(script)
                 result = session._run_command_locked(stage, timeout=30)
                 answers = {line.strip() for line in result.splitlines()}
                 for code, error in (

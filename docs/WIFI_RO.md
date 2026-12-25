@@ -1,6 +1,6 @@
-# Schimbarea Wi-Fi pe M1S · 0.37.45
+# Schimbarea Wi-Fi pe M1S · 0.37.46
 
-Versiune testată local, cu un hub simulat. Conectarea folosește clientul nativ Aqara. O repornire a procesului Wi-Fi poate reutiliza ID-ul 0 pentru altă rețea, de aceea identificarea se face după SSID-ul asociat efectiv.
+Transferul Telnet a fost verificat pe un hub fizic folosind date fictive în memoria sesiunii. Schimbarea rețelei și pierderea alimentării au fost simulate local. Conectarea folosește clientul nativ Aqara. O repornire a procesului Wi-Fi poate reutiliza ID-ul 0 pentru altă rețea, de aceea identificarea se face după SSID-ul asociat efectiv.
 
 Înainte de deconectare se verifică scriptul DHCP. Pentru firmware-ul testat, `udhcpc` primește explicit calea `/etc/udhcp/simple.script` după verificarea fișierului. Pe un sistem cu altă versiune se poate folosi `/usr/share/udhcpc/default.script` dacă există, este executabil și trece verificarea de sintaxă. În lipsa unui script compatibil, proba este blocată și Home Assistant afișează motivul.
 
@@ -10,6 +10,14 @@ Versiune testată local, cu un hub simulat. Conectarea folosește clientul nativ
 - Folosește o intrare existentă cu MAC verificat. Folosește un SSID diferit de cel actual. Cu același SSID, asocierea deja activă ar putea confirma eronat o parolă nouă. Noua rețea trebuie să accepte WPA2-PSK, DHCP IPv4 cu mască /24 și răspuns la ping de la gateway. Nu e necesar internetul.
 - Alege un singur hub. Evită modificările de IP și portalul de configurare în paralel.
 - Instalarea fișierelor în Home Assistant nu trimite nimic pe hub. Doar confirmarea opțiunii de schimbare Wi-Fi inițiază pregătirea. Această protecție se aplică fluxului din integrare. Portalul separat din kit își păstrează comportamentul anterior.
+
+## Transferul din Home Assistant
+
+La confirmarea din interfață, Home Assistant transferă scriptul în memoria unei sesiuni Telnet private. Un pachet conține cel mult șapte linii. Hubul răspunde cu numărul pachetului, lungimea și suma MD5 calculată pe datele primite. Se verifică și suma scriptului decodat integral înaintea pregătirii.
+
+Dacă răspunsul unui pachet lipsește sau este greșit, clientul rescrie pachetul respectiv, de cel mult trei ori în total pe sesiune. Dacă legătura se pierde sau comanda expiră, clientul închide sesiunea și reia transferul de la primul pachet pe o conexiune nouă. Sunt permise maximum trei sesiuni. O eroare definitivă oprește transferul înainte de trimiterea datelor Wi-Fi și înaintea pregătirii deconectării.
+
+Comenzile `prepare` și `start` se trimit fiecare cel mult o dată. Dacă răspunsul la `start` se pierde, verifică adresa după MAC înainte să încerci din nou.
 
 ## Ce face hubul
 
@@ -46,3 +54,7 @@ Din rădăcina sursei rulează `python -B -m unittest discover -s tests -p test_
 Simulările includ relansarea serviciului Wi-Fi cu reutilizarea ID-ului 0, dispariția temporară a socketului, DHCP nativ și alternativ, răspuns pierdut de la clientul Aqara, parolă greșită, revenire pe vechiul SSID și pierderea asocierii la validare. Testele simulează întreruperea alimentării inclusiv între scrierile celor două proprietăți, în timpul actualizării fișierelor `safe`, imediat înainte de confirmare și în timpul restaurării. Un test separat verifică actualizarea de la mecanismul de pornire din 0.37.44.
 
 Simularea șterge starea volatilă și reexecută etapa de recuperare pe o copie de test. Nu reproduce comportamentul electric al memoriei flash, temporizările exacte ale firmware-ului sau acoperirea radio.
+
+## Proba de transport pe un M1S fizic
+
+Au fost folosiți 17.901 octeți de date fictive, aceeași dimensiune ca scriptul Wi-Fi. Au trecut transferul normal, alterarea controlată a unui pachet, ignorarea deliberată a unei confirmări și simularea expirării unei comenzi. În ultimele trei probe, clientul a retransmis pachetul afectat sau a reînceput transferul pe o sesiune nouă. Suma de control finală a fost corectă de fiecare dată. Probele nu au creat fișiere pe hub și nu au pornit schimbarea Wi-Fi.

@@ -506,9 +506,35 @@ class WifiTest(unittest.TestCase):
 
 class TransportTests(unittest.TestCase):
     def send(self, response="ready", ssid=NEW, password=PASS):
+        script = (ROOT / "wifi_transaction.sh").read_text().encode()
+        self.blocks = client._wifi_packets(script)
+        expected = dict(self.blocks)
+        self.attempts = []
+        self.bad_block = self.blocks[3][0]
+
         def fake_session(_, command, **kwargs):
             self.commands.append(command)
+            if command in expected:
+                self.attempts.append(command)
+                ack = expected[command]
+                if command == self.bad_block:
+                    if response == "bad_ack":
+                        return command + "\n" + ack[:-1] + "!"
+                    if response == "no_transport":
+                        raise ConnectionError
+                    if self.attempts.count(command) == 1:
+                        if response == "lost_ack":
+                            return command
+                        if response == "wrong_index":
+                            return expected[self.blocks[2][0]]
+                        if response == "disconnect":
+                            raise TimeoutError
+                if command == self.blocks[-1][0] and response == "bad_total":
+                    return ""
+                return command + "\r\n" + ack + "\r\n# "
             if " prepare " in command:
+                if response == "prepare_timeout":
+                    raise TimeoutError
                 if response == "echo":
                     return command
                 if response == "busy":
@@ -520,7 +546,7 @@ class TransportTests(unittest.TestCase):
                 if response == "timeout":
                     raise TimeoutError
                 return "M1S_WIFI_STARTED_" + TOKEN
-            return ""
+            self.fail("Unexpected transfer command")
         self.commands = []
         with patch.object(client.secrets, "token_hex", return_value=TOKEN), \
              patch.object(client.AqaraM1SClient, "_run_command_locked", fake_session):
@@ -537,19 +563,73 @@ class TransportTests(unittest.TestCase):
                 self.assertEqual(error.exception.error_key, code)
                 self.assertEqual(sum(" start " in c for c in self.commands), int(response=="timeout"))
 
+    def test_retry_replaces_only_the_unconfirmed_packet(self):
+        for fault in ("lost_ack", "wrong_index"):
+            with self.subTest(fault=fault):
+                self.send(fault)
+                expected = [cmd for cmd, ack in self.blocks]
+                expected.insert(3, self.bad_block)
+                self.assertEqual(self.attempts, expected)
+                self.assertEqual(sum(" prepare " in c for c in self.commands), 1)
+                self.assertEqual(sum(" start " in c for c in self.commands), 1)
+
+    def test_broken_session_restarts_only_the_memory_transfer(self):
+        self.send("disconnect")
+        expected = [cmd for cmd, ack in self.blocks]
+        self.assertEqual(self.attempts, expected[:4] + expected)
+        self.assertEqual(sum(" prepare " in c for c in self.commands), 1)
+        self.assertEqual(sum(" start " in c for c in self.commands), 1)
+
+    def test_never_retry_prepare(self):
+        with self.assertRaises(TimeoutError):
+            self.send("prepare_timeout")
+        self.assertEqual(sum(" prepare " in c for c in self.commands), 1)
+        self.assertFalse(any(" start " in c for c in self.commands))
+
+    def test_bounded_transfer_failure_never_stages_credentials(self):
+        for fault in ("bad_ack", "bad_total", "no_transport"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(client.NetworkChangeError) as error:
+                    self.send(fault)
+                self.assertEqual(error.exception.error_key, "wifi_transfer_failed")
+                broken = self.blocks[-1][0] if fault == "bad_total" else self.bad_block
+                self.assertEqual(self.attempts.count(broken), 3)
+                self.assertEqual(self.commands, self.attempts)
+                self.assertFalse(any("/tmp/" in c for c in self.commands))
+
+    def test_corrupted_packet_replaced_in_real_shell(self):
+        self.send()
+        damaged = self.bad_block.replace("='", "='A", 1)
+        cmds = self.attempts.copy()
+        cmds.insert(3, damaged)
+        # Replaying a good packet after a lost reply must also be idempotent.
+        cmds.insert(6, cmds[6])
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(shell_command("-s"), input=("\n".join(cmds) + "\n").encode(),
+                                    cwd=tmp, capture_output=True, timeout=20, check=True)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        replies = [line for line in result.stdout.decode().splitlines() if line]
+        self.assertNotEqual(replies[3], self.blocks[3][1])
+        self.assertEqual(replies[4], self.blocks[3][1])
+        self.assertEqual(replies[6], replies[7])
+        self.assertEqual(replies[-1], self.blocks[-1][1])
+
     def test_staged_bytes_and_boundaries(self):
         self.send()
         cmds = "\n".join(self.commands)
         self.assertNotIn(PASS, cmds)
         self.assertNotIn("wifi-prepare", cmds)
         self.assertLess(max(map(len, cmds.splitlines())), 512)
+        self.assertEqual(max(len(c.splitlines()) for c in self.attempts), 7)
+        self.assertLessEqual(max(map(len, self.attempts)) + 160, 3072)
         with tempfile.TemporaryDirectory() as tmp:
-            # Git Bash truncates a large -c argument on Windows. The hub
-            # receives short lines over a stream, so emulate that exact input.
-            payload = "\n".join(self.commands[:-2]) + '\nprintf %s "$m1s_part" | base64 -d\n'
+            payload = "\n".join(self.attempts) + '\nprintf %s "$m1s_part" | base64 -d\n'
             p = subprocess.run(shell_command("-s"), input=payload.encode(), cwd=tmp,
-                               capture_output=True, timeout=10, check=True)
-            self.assertEqual(p.stdout, (ROOT / "wifi_transaction.sh").read_text().encode())
+                               capture_output=True, timeout=20, check=True)
+            script = (ROOT / "wifi_transaction.sh").read_text().encode()
+            self.assertTrue(p.stdout.endswith(script))
+            acks = p.stdout[:-len(script)].decode().splitlines()
+            self.assertEqual([ack for ack in acks if ack], [ack for cmd, ack in self.blocks])
         for bad in ("", "a" * 33, "a\nb", "a\rb", "a\x00b"):
             with self.assertRaises(ValueError):
                 self.send(ssid=bad)
