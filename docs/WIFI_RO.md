@@ -1,6 +1,6 @@
-# Schimbarea Wi-Fi pe M1S · 0.37.44b2
+# Schimbarea Wi-Fi pe M1S · 0.37.44
 
-Versiune beta. Verificările de citire au trecut pe un hub cu BusyBox 1.22.1. Schimbarea propriu-zisă și întreruperile de alimentare au fost simulate pe calculator.
+Verificările de citire au trecut pe un hub cu BusyBox 1.22.1. Schimbarea propriu-zisă și întreruperile de alimentare au fost simulate pe calculator.
 
 Înainte de deconectare se verifică scriptul DHCP. Pentru firmware-ul testat, `udhcpc` primește explicit calea `/etc/udhcp/simple.script` după verificarea fișierului. Pe un sistem cu altă versiune se poate folosi `/usr/share/udhcpc/default.script` dacă există, este executabil și trece verificarea de sintaxă. În lipsa unui script compatibil, proba este blocată și Home Assistant afișează motivul.
 

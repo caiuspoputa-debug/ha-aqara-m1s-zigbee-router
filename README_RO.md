@@ -2,9 +2,9 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
-## 0.37.44b2 · Schimbare Wi-Fi cu revenire automată (beta)
+## 0.37.44 · Schimbare Wi-Fi cu revenire automată
 
-[Versiunea beta](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44b2) păstrează modificările audio din 0.37.43. Pe un hub real au trecut verificările de citire. Schimbarea rețelei și întreruperile de alimentare au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
+[Versiunea 0.37.44](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44) păstrează modificările audio din 0.37.43. Pe un hub real au trecut verificările de citire. Schimbarea rețelei și întreruperile de alimentare au fost simulate local. Vezi [cum funcționează revenirea și ce a fost testat](docs/WIFI_RO.md).
 
 ## Versiunea 0.37.43 · Reluarea radioului după repornirea Home Assistant
 
@@ -164,9 +164,9 @@ Ceasul comun de 35 ms, blocurile de 105 ms, istoria PCM, preumplerea, bufferele,
    pachetul și copiază folderul `custom_components/aqara_m1s_zigbee_router` în
    `/config/custom_components/aqara_m1s_zigbee_router`, înlocuind fișierele vechi.
    Nu crea încă un folder `custom_components` în interiorul celui existent.
-2. Repornește Home Assistant pentru încărcarea **0.37.19**. Reîncărcarea YAML
+2. Repornește Home Assistant pentru încărcarea **0.37.44**. Reîncărcarea YAML
    singură nu încarcă noul cod al integrării.
-3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.19` și
+3. Verifică dacă `manifest.json` al componentei instalate indică `0.37.44` și
    dacă Home Assistant încarcă integrarea fără erori.
 
 Păstrează intrările integrării, identitatea huburilor și dispozitivele Zigbee

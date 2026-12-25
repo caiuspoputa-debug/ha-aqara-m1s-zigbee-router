@@ -2,9 +2,9 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
-## 0.37.44b2 · Wi-Fi change with automatic rollback (beta)
+## 0.37.44 · Wi-Fi change with automatic rollback
 
-This [beta](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44b2) keeps the 0.37.43 audio changes. Read-only checks passed on a physical hub. Network changes and power interruptions were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).
+This [release](https://github.com/caiuspoputa-debug/ha-aqara-m1s-zigbee-router/releases/tag/v0.37.44) keeps the 0.37.43 audio changes. Read-only checks passed on a physical hub. Network changes and power interruptions were simulated locally. See [Wi-Fi recovery and test scope (RO)](docs/WIFI_RO.md).
 
 ## Version 0.37.43 · Restoring radio playback after a Home Assistant restart
 
@@ -154,9 +154,9 @@ The existing 35 ms clock, 105 ms transport batches, PCM history, prefill, buffer
    and copy its `custom_components/aqara_m1s_zigbee_router` folder to
    `/config/custom_components/aqara_m1s_zigbee_router`, replacing the old component
    files. Do not create a second nested `custom_components` folder.
-2. Restart Home Assistant to load **0.37.19**. A YAML reload alone does not load
+2. Restart Home Assistant to load **0.37.44**. A YAML reload alone does not load
    the new integration code.
-3. Check that the installed component's `manifest.json` reports `0.37.19` and
+3. Check that the installed component's `manifest.json` reports `0.37.44` and
    that Home Assistant loads the integration without errors.
 
 Keep existing integration entries, hub identities and Zigbee pairings; no

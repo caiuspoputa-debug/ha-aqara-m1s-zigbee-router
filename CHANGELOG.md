@@ -1,3 +1,9 @@
+# v0.37.44 — Schimbare Wi-Fi cu revenire automată
+
+- Hubul păstrează profilul Wi-Fi și configurația IP anterioară până la confirmarea rețelei noi. Dacă proba eșuează încearcă revenirea imediată. Dacă se întrerupe alimentarea înainte de confirmare, încearcă restaurarea la pornire.
+- Înainte de deconectare, integrarea verifică identitatea hubului, posibilitatea de revenire și scriptul DHCP compatibil cu BusyBox. Instalarea păstrează rețeaua și împerecherile Zigbee existente.
+- Păstrează comportamentul audio din 0.37.43. Verificările de citire au trecut pe hardware. Schimbarea rețelei și întreruperile de alimentare au fost simulate local. Vezi [ghidul Wi-Fi](docs/WIFI_RO.md).
+
 # 0.37.44b2 · Compatibilitate Wi-Fi cu BusyBox 1.22.1
 
 - Compararea numelui rețelei folosește `length($0)` în awk. Verificarea se oprește dacă profilul sau numele lipsesc.
