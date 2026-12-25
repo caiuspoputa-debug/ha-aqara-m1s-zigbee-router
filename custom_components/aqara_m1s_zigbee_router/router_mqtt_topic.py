@@ -19,12 +19,16 @@ def ensure_router_mqtt_topic(client, *, broker_config: bytes | None = None):
     # Do not send the complete >4 KB script to the interactive Telnet shell
     # in one burst: the hub can truncate pending input, including END markers.
     # Keep every transfer short and wait for its execution acknowledgement.
-    commands = ["__m1s_topic_sync_payload=''"]
+    lines = ["__m1s_topic_sync_payload=''"]
     for index in range(0, len(encoded), 400):
         chunk = encoded[index:index + 400]
-        commands.append(
+        lines.append(
             '__m1s_topic_sync_payload="${__m1s_topic_sync_payload}"' + shlex.quote(chunk)
         )
+    # Each acknowledged Telnet round trip costs ~0.7 s on a Gen 1 hub.
+    # Stay below 2 KiB per packet including the Telnet frame. Verify the
+    # complete decoded script before execution, even if a line was lost.
+    commands = ["\n".join(lines[i:i + 4]) for i in range(0, len(lines), 4)]
     arguments = ""
     if broker_config is not None:
         # Send only quoted, encoded data. Never print a password or include

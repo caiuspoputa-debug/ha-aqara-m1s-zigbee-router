@@ -37,11 +37,14 @@ class WrapperTests(unittest.TestCase):
         command = commands[-1]
         self.assertEqual(client.run_isolated_commands.call_args.kwargs["timeout"], 45)
         self.assertIn("M1S_EXPECTED_IPV4=192.168.0.210", command)
-        self.assertLess(max(map(len, commands)), 512)
+        self.assertLess(max(map(len, commands)), 1850)
+        self.assertLess(max(map(len, "\n".join(commands).splitlines())), 512)
+        self.assertLessEqual(max(len(cmd.splitlines()) for cmd in commands), 4)
+        lines = "\n".join(commands[:-1]).splitlines()
         prefix = '__m1s_topic_sync_payload="${__m1s_topic_sync_payload}"'
-        self.assertEqual(commands[0], "__m1s_topic_sync_payload=''")
-        self.assertTrue(all(part.startswith(prefix) for part in commands[1:-1]))
-        payload = "".join(part[len(prefix):] for part in commands[1:-1])
+        self.assertEqual(lines[0], "__m1s_topic_sync_payload=''")
+        self.assertTrue(all(part.startswith(prefix) for part in lines[1:]))
+        payload = "".join(part[len(prefix):] for part in lines[1:])
         self.assertEqual(base64.b64decode(payload), SCRIPT.read_bytes())
 
     def test_coordinator_never_receives_a_command(self):
@@ -55,7 +58,7 @@ class WrapperTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             topic.ensure_router_mqtt_topic(client, broker_config=b'BROKER_HOST=test\n' + b'x' * 600)
         commands = client.run_isolated_commands.call_args.args[0]
-        self.assertLess(max(map(len, commands)), 512)
+        self.assertLess(max(map(len, "\n".join(commands).splitlines())), 512)
         self.assertNotIn("BROKER_HOST=test", "\n".join(commands))
 
     def test_disabled_or_unconfirmed_agent_is_not_enabled(self):
@@ -123,6 +126,13 @@ class ShellTests(unittest.TestCase):
         (self.root / "tmp").mkdir()
         self.bin = self.root / "commands"
         self.bin.mkdir()
+        # This is the applet subset of BusyBox 1.22 on M1S routers.
+        for unavailable in ("cmp", "rmdir"):
+            self.write_executable(self.bin / unavailable, """#!/bin/sh
+echo unavailable >> "$M1S_TOPIC_SYNC_ROOT/missing_utility"
+exit 127
+""")
+        self.addCleanup(self.check_applet_compatibility)
         self.conf = self.base / "mqtt_io.conf"
         self.conf.write_text("MQTT_IO_ENABLED=1\nTOPIC_ID=AUTO\n")
         self.runtime = self.root / "tmp/m1s_router_mqtt_io_runtime.conf"
@@ -169,6 +179,9 @@ esac
     def write_executable(self, path, content):
         path.write_text(content, newline="\n")
         path.chmod(0o755)
+
+    def check_applet_compatibility(self):
+        self.assertFalse((self.root / "missing_utility").exists())
 
     def run_script(self, **environment):
         return subprocess.run(self.args, env=dict(self.environment, **environment),
@@ -228,6 +241,45 @@ esac
         self.assertEqual(self.push(), "repaired")
         self.assertEqual(self.push(), "ready")
         self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_stale_legacy_directory_and_old_topic_after_migration(self):
+        self.broker_fixture()
+        self.broker.write_bytes(self.profile)
+        self.runtime.write_text("TOPIC_ID=225\n")
+        legacy = self.root / "tmp/m1s_router_topic_sync.lock"
+        legacy.mkdir()
+        os.utime(legacy, (10000, 10000))
+        self.assertEqual(self.push(), "repaired")
+        self.assertTrue(legacy.is_dir())
+        self.assertEqual(self.runtime.read_text(), "TOPIC_ID=210\n")
+        self.assertEqual(self.push(), "ready")
+        self.assertFalse((self.root / "tmp/m1s_router_topic_sync.pid").exists())
+        self.assertFalse((self.broker.parent / "m1s_button.conf.before_shared").exists())
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_live_lock_defers_dead_lock_recovers(self):
+        self.broker_fixture()
+        pid = self.root / "tmp/m1s_router_topic_sync.pid"
+        pid.write_text(str(os.getpid()))
+        with self.assertRaises(RuntimeError):
+            self.push()
+        self.assertEqual(pid.read_text(), str(os.getpid()))
+        self.assert_not_restarted()
+        pid.write_text("99999999")
+        self.assertEqual(self.push(), "repaired")
+        self.assertFalse(pid.exists())
+
+    def test_nonempty_old_lock_is_untouched(self):
+        self.broker_fixture()
+        legacy = self.root / "tmp/m1s_router_topic_sync.lock"
+        legacy.mkdir()
+        note = legacy / "owner"
+        note.write_text("other")
+        os.utime(legacy, (10000, 10000))
+        with self.assertRaises(RuntimeError):
+            self.push()
+        self.assertEqual(note.read_text(), "other")
+        self.assert_not_restarted()
 
     def test_manual_topic_gets_broker_reload_without_changing_id(self):
         self.broker_fixture()
@@ -306,6 +358,25 @@ esac
         self.assertEqual(self.broker.read_text(), "BROKER_HOST=old\n")
         self.assert_not_restarted()
         self.assertFalse(list(self.broker.parent.glob(".mqtt.*")))
+        self.assertFalse((self.root / "tmp/m1s_router_topic_sync.pid").exists())
+
+    def test_missing_line_in_packet_never_executes(self):
+        self.broker_fixture()
+        def drop_line(commands, timeout):
+            lines = commands[0].splitlines()
+            self.assertEqual(len(lines), 4)
+            commands[0] = "\n".join(lines[:2] + lines[3:])
+            result = subprocess.run(
+                [*self.args[:-1], "-s"], input="\n".join(commands) + "\n",
+                env=self.environment, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            return result.stdout
+        client = types.SimpleNamespace(host="192.168.0.210", zigbee_role="router",
+                                       mqtt_io_confirmed=True, run_isolated_commands=drop_line)
+        with self.assertRaises(RuntimeError):
+            topic.ensure_router_mqtt_topic(client, broker_config=self.profile)
+        self.assertEqual(self.broker.read_text(), "BROKER_HOST=old\n")
+        self.assert_not_restarted()
 
     def test_ip_change_repairs_topic_and_confirms_new_publication(self):
         result = self.run_script()

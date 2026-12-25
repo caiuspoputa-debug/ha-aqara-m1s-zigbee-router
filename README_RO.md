@@ -2,6 +2,10 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.49 · Sincronizare MQTT pe M1S cu BusyBox 1.22
+
+La prima sincronizare, integrarea recunoaște blocajul gol rămas de la versiunile anterioare după cel puțin două minute de la crearea lui. Dacă topicul AUTO este vechi sau fișierul brokerului este mai nou decât configurația de rulare, repornește serviciul MQTT IO activ și verifică publicarea. Nu trebuie să schimbi parola pentru a declanșa verificarea.
+
 ## 0.37.48 · Repornire automată MQTT IO pe routere
 
 După ce salvezi un server, port, utilizator sau o parolă diferită în **MQTT comun**, integrarea repornește doar serviciul MQTT IO activ pe fiecare router afectat. Huburile rămân pornite. Coordonatorul dedicat este exclus.

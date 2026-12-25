@@ -12,7 +12,8 @@ SERVICE="$BASE/mqtt_io_service.sh"
 COORDINATOR="$ROOT/data/m1s_coordinator"
 RUNTIME="$ROOT/tmp/m1s_router_mqtt_io_runtime.conf"
 LOG="$ROOT/tmp/m1s_router_mqtt_io.log"
-LOCK="$ROOT/tmp/m1s_router_topic_sync.lock"
+LEGACY_LOCK="$ROOT/tmp/m1s_router_topic_sync.lock"
+LOCK="$ROOT/tmp/m1s_router_topic_sync.pid"
 MAINTENANCE="$ROOT/tmp/m1s_router_mqtt_uart_maintenance"
 PENDING="$ROOT/tmp/m1s_router_mqtt_reload.pending"
 WAIT_SECONDS="${M1S_TOPIC_SYNC_WAIT_SECONDS:-20}"
@@ -24,7 +25,29 @@ skip() { echo M1S_ROUTER_TOPIC_SYNC_NOT_USED; exit 0; }
 defer() { echo M1S_ROUTER_TOPIC_SYNC_DEFERRED; exit 1; }
 cleanup() {
     [ -z "$temp" ] || rm -f "$temp" "$temp.backup"
-    rmdir "$LOCK" 2>/dev/null || true
+    if [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ]; then rm -f "$LOCK"; fi
+}
+acquire() {
+    # M1S BusyBox 1.22 lacks rmdir. A previous release could leave its
+    # empty lock directory until reboot. Honor recent operations in flight.
+    if [ -e "$LEGACY_LOCK" ] || [ -L "$LEGACY_LOCK" ]; then
+        [ -d "$LEGACY_LOCK" ] && [ ! -L "$LEGACY_LOCK" ] || defer
+        [ -z "$(ls -A "$LEGACY_LOCK")" ] || defer
+        modified=$(stat -t "$LEGACY_LOCK" | awk '{print $13}')
+        now=$(date +%s)
+        case "$modified" in ''|*[!0-9]*) defer;; esac
+        [ "$((now - modified))" -ge 120 ] || defer
+    fi
+    # The lock lives in RAM. Only reclaim a lock if its owner is gone.
+    [ ! -L "$LOCK" ] || defer
+    if [ -f "$LOCK" ]; then
+        owner=$(cat "$LOCK") || defer
+        case "$owner" in ''|*[!0-9]*) defer;; esac
+        if kill -0 "$owner" 2>/dev/null; then defer; fi
+        [ "$(cat "$LOCK")" = "$owner" ] || defer
+        rm -f "$LOCK" || defer
+    fi
+    (set -C; echo "$$" > "$LOCK") 2>/dev/null || defer
 }
 running() {
     service_status=$("$SERVICE" status 2>/dev/null) || return 1
@@ -84,17 +107,19 @@ case "$expected" in ''|*[!0-9]*) defer;; esac
 case "$WAIT_SECONDS" in ''|*[!0-9]*) defer;; esac
 
 temp=''
-mkdir "$LOCK" 2>/dev/null || defer
+acquire
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 if [ -n "$checksum" ]; then
     [ -f "$BROKER" ] && [ ! -L "$BROKER" ] && [ -x "$BUTTON/m1s_mqtt_publish.sh" ] || defer
-    temp=$(mktemp "$BUTTON/.mqtt.XXXXXX") || defer
-    printf '%s' "$data" | base64 -d > "$temp" || defer
-    unset data
-    [ -s "$temp" ] && [ "$(md5sum "$temp" | cut -d' ' -f1)" = "$checksum" ] &&
-        sh -n "$temp" || defer
-    if ! cmp -s "$temp" "$BROKER"; then
+    # This BusyBox has md5sum but no cmp. Avoid writing flash on a no-op.
+    existing=$(md5sum "$BROKER" | cut -d' ' -f1)
+    [ -n "$existing" ] || defer
+    if [ "$existing" != "$checksum" ]; then
+        temp=$(mktemp "$BUTTON/.mqtt.XXXXXX") || defer
+        printf '%s' "$data" | base64 -d > "$temp" || defer
+        [ -s "$temp" ] && [ "$(md5sum "$temp" | cut -d' ' -f1)" = "$checksum" ] &&
+            sh -n "$temp" || defer
         cp -p "$BROKER" "$temp.backup" && chmod 600 "$temp.backup" &&
             mv -f "$temp.backup" "$BROKER.before_shared" || defer
         # The marker precedes the atomic commit. Even if HA loses its reply,
@@ -102,10 +127,8 @@ if [ -n "$checksum" ]; then
         if [ "$enabled" = 1 ]; then echo restart > "$PENDING" || defer; fi
         chmod 600 "$temp" && mv -f "$temp" "$BROKER" || defer
         temp=''
-    else
-        rm -f "$temp"
-        temp=''
     fi
+    unset data
     if [ "$enabled" != 1 ]; then
         echo M1S_ROUTER_BROKER_ONLY
         exit 0

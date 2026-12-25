@@ -1,3 +1,12 @@
+# 0.37.49 · Sincronizare MQTT pe M1S cu BusyBox 1.22
+
+- Remediază blocarea sincronizării MQTT pe routerele fără comenzile `rmdir` și `cmp`. Un director de blocare gol, rămas de la versiunile vechi, este ignorat după cel puțin două minute. Integrarea îl lasă intact și folosește un fișier temporar cu ID-ul procesului pentru operațiile noi.
+- Compară suma de control a configurației existente înainte de a scrie pe flash. Dacă un router are deja datele corecte, dar încă rulează cu vechiul topic AUTO sau cu o configurație de rulare mai veche decât fișierul brokerului, integrarea repornește doar serviciul MQTT IO activ.
+- Transferă scriptul în pachete de maximum patru linii și verifică integritatea înainte de execuție. Transferul incomplet se oprește înainte de a modifica fișierele.
+- Păstrează protecția pentru mentenanță UART, alerte audio și coordonatorul dedicat.
+
+După instalare, repornește Home Assistant. Verifică pe fiecare router senzorul **MQTT configuration**, actualizarea telemetriei și apoi butonul fizic.
+
 # 0.37.48 · Repornire automată MQTT IO pe routerele M1S
 
 - Schimbarea serverului MQTT, a portului, a utilizatorului sau a parolei repornește serviciul activ din `/data/m1s_router/mqtt_io_service.sh`, chiar dacă topicul a rămas același. Hubul rămâne pornit.

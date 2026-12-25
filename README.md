@@ -2,6 +2,10 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.49 · MQTT sync on M1S with BusyBox 1.22
+
+On first sync, the integration tolerates an empty legacy lock directory older than two minutes. If the AUTO topic is stale or the broker file is newer than the running configuration, it restarts the enabled MQTT IO service and verifies publication. You can keep your existing credentials.
+
 ## 0.37.48 · Automatic MQTT IO restart on routers
 
 Changing the shared MQTT server, port, username or password restarts only the enabled MQTT IO service on affected routers. Hubs stay up. The dedicated coordinator is excluded.
