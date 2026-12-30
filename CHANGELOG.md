@@ -1,3 +1,11 @@
+# 0.37.51 · Chenare alternate pe pagina integrării M1S
+
+- În tema deschisă standard, fundalurile huburilor alternează între alb și gri deschis. În tema întunecată, contrastul se adaptează la culorile temei.
+- Titlul și dispozitivul au același fundal. Un hub indisponibil păstrează marcajul **🔴 Indisponibil** și culoarea corespunzătoare poziției sale în listă.
+- Integrarea încarcă automat modulul vizual. Acesta se aplică doar paginii M1S. Comenzile, numele și ID-urile entităților rămân neschimbate.
+
+După actualizare, repornește Home Assistant și reîncarcă pagina în browser sau redeschide aplicația Companion.
+
 # 0.37.50 · Păstrarea numelor după repornire
 
 - La pornirea Home Assistant și la reîncărcarea integrării, routerele și coordonatorul păstrează titlul ales în Home Assistant. Integrarea folosește numele de la instalare doar dacă titlul lipsește.

@@ -2,6 +2,12 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.51 · Chenare alternate pentru huburi
+
+Pe pagina integrării M1S, fiecare al doilea hub are fundal gri deschis. Titlul și dispozitivul rămân pe același fundal. În tema întunecată se folosesc două nuanțe apropiate de fundalul temei. Marcajul **🔴 Indisponibil** se păstrează, fără o culoare separată pentru chenar.
+
+După actualizare, repornește Home Assistant și reîncarcă pagina. Integrarea încarcă automat modulul de afișare. Aspectul depinde de structura paginii Home Assistant și nu influențează funcționarea huburilor.
+
 ## 0.37.50 · Păstrarea numelor după repornire
 
 Poți redenumi intrarea unui hub din meniul ei în Home Assistant. Integrarea păstrează titlul ales la repornire, la reîncărcare și la schimbarea IP-ului. Adresa rămâne la început, iar marcajul **🔴 Indisponibil** apare cât timp hubul este offline. Dacă o versiune anterioară a înlocuit deja titlul, setează-l din nou o singură dată după actualizare. Numele dispozitivului de pe rândul de dedesubt se gestionează separat.

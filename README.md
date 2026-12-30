@@ -2,6 +2,12 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.51 · Alternating hub backgrounds
+
+On the M1S integration page, every other hub has a light gray background. Each title and its device share a single background. Dark mode uses two shades of the theme surface. Offline hubs keep the **🔴 Indisponibil** label and the same alternating pattern.
+
+Restart Home Assistant after updating, then refresh the page. The integration loads the display module automatically. Shading depends on the Home Assistant frontend layout and is independent of hub operation.
+
 ## 0.37.50 · Keep custom entry names across restarts
 
 Rename the hub entry from its menu in Home Assistant. The integration keeps your title across restarts, reloads and IP changes. The address stays first, and **🔴 Indisponibil** appears while the hub is offline. If an earlier version already overwrote the title, rename the entry once after updating. The device name on the row below is managed separately.

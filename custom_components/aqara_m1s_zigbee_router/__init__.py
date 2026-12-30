@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import re
 
 from homeassistant.config_entries import ConfigEntry
@@ -104,6 +105,32 @@ def _parse_wifi_ipv4(text: str) -> str | None:
         ):
             return address
     return None
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Load the optional integrations-page style once per HA startup."""
+    if "frontend" not in hass.config.components:
+        return True
+
+    try:
+        from homeassistant.components.frontend import add_extra_js_url
+
+        url = f"/{DOMAIN}/m1s-entry-rows.js"
+        path = str(Path(__file__).with_name("m1s-entry-rows.js"))
+        if hasattr(hass.http, "async_register_static_paths"):
+            from homeassistant.components.http import StaticPathConfig
+
+            await hass.http.async_register_static_paths(
+                [StaticPathConfig(url, path, False)]
+            )
+        else:
+            # Home Assistant 2024.1–2024.6.
+            hass.http.register_static_path(url, path, False)
+        add_extra_js_url(hass, f"{url}?v=1")
+    except Exception:
+        # A frontend compatibility issue must never prevent hub setup.
+        _LOGGER.warning("Unable to load optional M1S entry shading", exc_info=True)
+    return True
 
 
 async def async_setup_entry(
