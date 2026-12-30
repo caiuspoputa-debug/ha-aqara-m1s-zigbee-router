@@ -2,6 +2,10 @@
 
 [Instalare](docs/INSTALL_RO.md) · [Documentație](docs/) · [Teste](tests/) · [Arhivă](docs/archive/)
 
+## 0.37.50 · Păstrarea numelor după repornire
+
+Poți redenumi intrarea unui hub din meniul ei în Home Assistant. Integrarea păstrează titlul ales la repornire, la reîncărcare și la schimbarea IP-ului. Adresa rămâne la început, iar marcajul **🔴 Indisponibil** apare cât timp hubul este offline. Dacă o versiune anterioară a înlocuit deja titlul, setează-l din nou o singură dată după actualizare. Numele dispozitivului de pe rândul de dedesubt se gestionează separat.
+
 ## 0.37.49 · Sincronizare MQTT pe M1S cu BusyBox 1.22
 
 La prima sincronizare, integrarea recunoaște blocajul gol rămas de la versiunile anterioare după cel puțin două minute de la crearea lui. Dacă topicul AUTO este vechi sau fișierul brokerului este mai nou decât configurația de rulare, repornește serviciul MQTT IO activ și verifică publicarea. Nu trebuie să schimbi parola pentru a declanșa verificarea.

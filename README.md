@@ -2,6 +2,10 @@
 
 [Installation (RO)](docs/INSTALL_RO.md) · [Documentation](docs/) · [Tests](tests/) · [Archive](docs/archive/)
 
+## 0.37.50 · Keep custom entry names across restarts
+
+Rename the hub entry from its menu in Home Assistant. The integration keeps your title across restarts, reloads and IP changes. The address stays first, and **🔴 Indisponibil** appears while the hub is offline. If an earlier version already overwrote the title, rename the entry once after updating. The device name on the row below is managed separately.
+
 ## 0.37.49 · MQTT sync on M1S with BusyBox 1.22
 
 On first sync, the integration tolerates an empty legacy lock directory older than two minutes. If the AUTO topic is stale or the broker file is newer than the running configuration, it restarts the enabled MQTT IO service and verifies publication. You can keep your existing credentials.

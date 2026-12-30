@@ -374,7 +374,7 @@ class AqaraM1SZigbeeRouterOptionsFlow(
             self.config_entry,
             data=data,
             title=entry_title_with_host(
-                data.get("name", self.config_entry.title), data[CONF_HOST]
+                self.config_entry.title or data.get("name", ""), data[CONF_HOST]
             ),
             unique_id=f"mac:{status['wifi_mac']}",
         )

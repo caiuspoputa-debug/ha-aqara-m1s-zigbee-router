@@ -320,10 +320,11 @@ class AqaraM1SRouterCoordinator(DataUpdateCoordinator[dict]):
 
     @callback
     def _set_visual_availability(self, online: bool) -> None:
-        if self.config_entry is None or self._visual_availability_online is online:
+        if self.config_entry is None:
             return
-        self._visual_availability_online = online
 
+        # A manual rename can remove the marker while the hub stays offline.
+        # Recheck the title even when the connectivity state has not changed.
         title = self._availability_name(self.config_entry.title, online)
         if title != self.config_entry.title:
             self.hass.config_entries.async_update_entry(
@@ -331,6 +332,9 @@ class AqaraM1SRouterCoordinator(DataUpdateCoordinator[dict]):
                 title=title,
             )
 
+        if self._visual_availability_online is online:
+            return
+        self._visual_availability_online = online
         device_registry = dr.async_get(self.hass)
         device = async_get_entry_device(
             device_registry, self.config_entry.entry_id, device_identifier(self.config_entry)

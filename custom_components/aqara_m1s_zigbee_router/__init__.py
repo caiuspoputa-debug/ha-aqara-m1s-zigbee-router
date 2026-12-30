@@ -121,10 +121,10 @@ async def async_setup_entry(
         DEFAULT_PASSWORD,
     )
 
-    # Prefix titles with the real address so the integration entries are shown
-    # in IP order. The device row separately keeps the friendly "name - IP".
+    # HA stores manual entry renames in title. The original setup name is
+    # only a fallback. The device registry has a separate user-defined name.
     sorted_entry_title = entry_title_with_host(
-        entry.data.get("name", entry.title), host
+        entry.title or entry.data.get("name", ""), host
     )
     if sorted_entry_title != entry.title:
         hass.config_entries.async_update_entry(entry, title=sorted_entry_title)
@@ -376,8 +376,7 @@ async def async_setup_entry(
     )
 
     # Entity platforms can write their plain device_info name during setup.
-    # Re-apply one live wlan0 IP after all platforms are loaded; the integration
-    # title above deliberately stays without an IP.
+    # Re-apply one live wlan0 IP to the device row after all platforms load.
     visible_ip = host
     if coordinator.last_update_success:
         try:

@@ -1,3 +1,11 @@
+# 0.37.50 · Păstrarea numelor după repornire
+
+- La pornirea Home Assistant și la reîncărcarea integrării, routerele și coordonatorul păstrează titlul ales în Home Assistant. Integrarea folosește numele de la instalare doar dacă titlul lipsește.
+- La schimbarea adresei IP, integrarea actualizează prefixul titlului și păstrează numele ales. Numele dispozitivului rămâne separat, iar ID-urile entităților rămân neschimbate.
+- Dacă redenumești un hub offline, marcajul **🔴 Indisponibil** reapare la următoarea verificare a conexiunii. La reconectare, marcajul dispare și numele se păstrează.
+
+După actualizare, repornește Home Assistant. Dacă versiunea veche a înlocuit deja un titlu, redenumește acea intrare o singură dată din meniul ei.
+
 # 0.37.49 · Sincronizare MQTT pe M1S cu BusyBox 1.22
 
 - Remediază blocarea sincronizării MQTT pe routerele fără comenzile `rmdir` și `cmp`. Un director de blocare gol, rămas de la versiunile vechi, este ignorat după cel puțin două minute. Integrarea îl lasă intact și folosește un fișier temporar cu ID-ul procesului pentru operațiile noi.
