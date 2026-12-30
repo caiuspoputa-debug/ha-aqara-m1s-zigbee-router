@@ -49,7 +49,7 @@
         "title": "Administrare Aqara M1S / Aqara M1S management",
         "description": "Configurează Wi-Fi, sunetele și reconectarea Zigbee. Uploadul și ștergerea reîncarcă integrarea automat după succes. / Configure Wi-Fi, sounds and Zigbee rejoin. Upload and delete reload the integration automatically after success.",
         "menu_options": {
-          "upload_sound": "Încarcă un singur fișier WAV / Upload one WAV file",
+          "upload_sound": "Upload sounds (WAV or ZIP)",
           "delete_sound": "Șterge WAV-uri / Delete WAV files",
           "rejoin_zigbee": "Conectare la alt coordonator Zigbee / Join another Zigbee coordinator",
           "finish": "Finalizare și închidere / Finish and close",
@@ -61,10 +61,11 @@
         }
       },
       "upload_sound": {
-        "title": "Upload WAV - un singur fișier odată / WAV upload - one file at a time",
-        "description": "Uploadul se poate face pentru un singur fișier WAV odată. Home Assistant afișează numele fișierului și procentul transferat, verifică dimensiunea și MD5, apoi reîncarcă automat integrarea. / Upload supports one WAV file at a time. Home Assistant displays its name and transferred percentage, verifies size and MD5, then reloads the integration automatically.",
+        "title": "Upload sounds to music-ch",
+        "description": "Choose one WAV or a ZIP with WAV files at its root. Mono PCM, 32 kHz / 32-bit or 16 kHz / 16-bit. Up to 20 MiB per file, 64 files and 64 MiB total. The hub keeps 8 MiB free. A file with the same name is replaced only after verification.\n\nTo queue more files, check the box below. Leave it unchecked and submit to start.\n\nQueued — {selection}",
         "data": {
-          "source": "Fișier WAV (unul odată) / WAV file (one at a time)"
+          "source": "WAV or ZIP file",
+          "add_more": "Add another file before transferring"
         }
       },
       "delete_sound": {
@@ -76,7 +77,7 @@
       },
       "confirm_delete_sound": {
         "title": "Confirm WAV deletion",
-        "description": "You selected {count} file(s). Deletion is permanent and creates no backup. The music-us system folder remains protected.",
+        "description": "You selected {count} file(s). Deletion is permanent and creates no backup. The music-us system folder remains protected.\n\n{files}",
         "data": {
           "confirm": "Confirm permanent deletion of selected files"
         }
@@ -148,14 +149,15 @@
       }
     },
     "progress": {
-      "uploading_sounds": "Fișier 1 din 1: {filename}. Procentul avansează în timpul transferului; la final sunt verificate dimensiunea și MD5. Nu închide fereastra. / File 1 of 1: {filename}. The percentage advances during transfer; size and MD5 are verified at the end. Do not close this dialog.",
+      "uploading_sounds": "Transferring {filename}. Checking size and SHA-256 on the hub for each WAV. Keep this window open.",
       "changing_network": "Hubul testează adresa, verifică identitatea MAC și salvează numai după confirmare. / The hub is testing the address, verifying its MAC identity and saving only after confirmation.",
-      "checking_wifi_boot": "The coordinator is testing Wi-Fi on boot. Waiting up to 6 minutes. If the hub returns to its former address, the reason will appear here. You can close the dialog and check Last Wi-Fi trial later."
+      "checking_wifi_boot": "The coordinator is testing Wi-Fi on boot. Waiting up to 6 minutes. If the hub returns to its former address, the reason will appear here. You can close the dialog and check Last Wi-Fi trial later.",
+      "deleting_sounds": "Deleting and checking {count} files one at a time. Keep this window open."
     },
     "error": {
-      "upload_failed": "Upload failed. Verify the WAV format and hub connection.",
-      "sound_storage_full": "Upload refused: the file would leave less than 8 MiB free on /data. Delete unused files before retrying.",
-      "delete_failed": "WAV deletion failed. Check the hub connection, free space and selection.",
+      "upload_failed": "Transfer stopped. Check the WAV format, connection and HA log. Confirmed files remain on the hub.",
+      "sound_storage_full": "Insufficient hub space. Free on /data – {free} MiB. Transfer requires {needed} MiB plus a {reserve} MiB reserve. Try a smaller batch.",
+      "delete_failed": "Deletion stopped. Check the updated list before selecting again.",
       "no_files_selected": "Selectează cel puțin un fișier pentru ștergere. / Select at least one file to delete.",
       "sound_delete_confirmation_required": "Explicitly confirm permanent deletion of selected files.",
       "rejoin_confirmation_required": "Confirmation is required before clearing the current Zigbee association.",
@@ -190,7 +192,8 @@
       "shared_mqtt_failed": "Invalid settings, unreachable broker, rejected login or storage failure. Active settings were not changed.",
       "z2m_guard_configuration_failed": "Configurare nereusita: verifica Supervisor, identificatorul suplimentului si legatura MQTT. Detalii in logul integrarii. / Check Supervisor, add-on slug and MQTT connection.",
       "wifi_boot_role": "Boot trial requires Only Coordinator, compatible Aqara boot, recovery tools and free space.",
-      "wifi_boot_gateway": "For a boot trial select the checkbox and provide a different router IPv4 address. Leave it empty for a normal trial."
+      "wifi_boot_gateway": "For a boot trial select the checkbox and provide a different router IPv4 address. Leave it empty for a normal trial.",
+      "invalid_sound_selection": "Choose WAV files with different names or a flat ZIP. Check the limits above."
     },
     "abort": {
       "rejoin_sent": "Rejoin command sent. Check pairing in Zigbee2MQTT.",
@@ -215,7 +218,8 @@
       "wifi_result_rollback_commit": "The final profile could not be saved and verified. The previous settings were restored and the hub is responding at {ip}.",
       "wifi_result_rollback_startup": "The trial did not start in time after the reboot. The previous settings were restored and the hub is responding at {ip}.",
       "wifi_boot_unknown": "Result unconfirmed. Home Assistant did not receive a result for this trial. The hub may be on the new network. Check the DHCP list by MAC, then open Last Wi-Fi trial.",
-      "wifi_boot_no_report": "No verified result is available at the configured address. Check whether the hub is reachable or the trial is still running."
+      "wifi_boot_no_report": "No verified result is available at the configured address. Check whether the hub is reachable or the trial is still running.",
+      "sound_scan_failed": "Could not confirm the WAV list. Check the connection and reopen settings."
     }
   },
   "device_automation": {

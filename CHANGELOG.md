@@ -1,3 +1,12 @@
+# 0.37.52 · Gestionarea sunetelor WAV și pornirea routerelor M1S
+
+- În Configurare → Încarcă sunete WAV sau ZIP se poate trimite un singur WAV, un lot pregătit cu bifa „Mai adaug un fișier înainte de transfer” sau un ZIP cu WAV-uri direct în arhivă. La ultima selecție lasă bifa dezactivată și apasă Trimite. Destinația rămâne `/data/musics/music-ch`. Sunt acceptate WAV PCM mono la 32 kHz / 32 biți sau 16 kHz / 16 biți, maximum 20 MiB pe fișier, 64 fișiere și 64 MiB pe lot.
+- Se verifică lotul înainte de scriere și spațiul real înaintea fiecărui transfer. Pe `/data` rămâne o rezervă de 8 MiB. La refuz, dialogul indică spațiul liber, necesarul și rezerva. Se ia în calcul și copia temporară când există deja un WAV cu același nume.
+- Se transferă un singur WAV odată. Integrarea compară dimensiunea și SHA-256 pe hub înainte de înlocuire și din nou după redenumire. Dacă apare o eroare, lotul se oprește. Fișierele deja confirmate rămân pe hub.
+- La ștergere, verifică lista și confirmă explicit. Se verifică toate căile înainte de prima ștergere, apoi dispariția fiecărui fișier. Nu se șterg directoare și nu se acceptă legături simbolice sau fișiere din `music-us`. Ștergerea confirmată este definitivă. Lista de butoane se actualizează și după o operație parțială.
+- Ecoul Telnet nu mai declanșează un mesaj fals de ocupare a UART. Când MQTT IO deține într-adevăr portul, accesul direct rămâne blocat.
+- La pornire, sincronizarea MQTT IO așteaptă inițializarea JN5189. Pentru versiunile fără marcaj de pornire se aplică o perioadă de grație de 120 de secunde. După o citire inițială lux eșuată se permite o singură relansare controlată și se cere confirmarea unei publicări noi.
+
 # 0.37.51 · Chenare alternate pe pagina integrării M1S
 
 - În tema deschisă standard, fundalurile huburilor alternează între alb și gri deschis. În tema întunecată, contrastul se adaptează la culorile temei.

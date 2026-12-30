@@ -127,7 +127,7 @@ shared_mqtt = load("shared_mqtt")
 module(PACKAGE + ".media_group", AqaraM1SMediaGroupManager=Mock())
 module(PACKAGE + ".media_player", AqaraM1SRadioPlayer=Mock())
 module(PACKAGE + ".sound_player", AqaraM1SSoundPlayer=Mock())
-module(PACKAGE + ".sound_upload", destination_for_filename=Mock(), read_uploaded_sound=Mock(), read_uploaded_sounds=Mock())
+module(PACKAGE + ".sound_upload", destination_for_filename=Mock(), read_uploaded_sound=Mock(), read_uploaded_sounds=Mock(), validate_selection=Mock())
 integration = load("integration", "__init__.py")
 flow_module = load("config_flow")
 trigger_module = load("device_trigger")
@@ -347,6 +347,54 @@ class OptionsTests(unittest.IsolatedAsyncioTestCase):
             result = await getattr(flow, "async_step_" + name)({"confirm": True})
             self.assertEqual(result["reason"], "coordinator_only")
         flow.hass.async_add_executor_job.assert_not_awaited()
+
+    def file_flow(self):
+        flow, client = self.make_flow("router")
+        flow.hass.async_create_task = lambda job, name: asyncio.create_task(job, name=name)
+        flow.hass.loop = asyncio.get_running_loop()
+        flow._new_operation_client = Mock(return_value=client)
+        flow.async_show_form = flow.async_show_progress = flow.async_show_progress_done = lambda **kw: kw
+        flow.async_update_progress = Mock()
+        return flow, client
+
+    async def test_low_space_reaches_upload_dialog_with_values(self):
+        flow, client = self.file_flow()
+        client.upload_sounds.side_effect = client_module.SoundStorageError(
+            "full", available_bytes=10*1048576, projected_bytes=6*1048576)
+        flow_module.read_uploaded_sounds.return_value = [("one.wav", b"wav")]
+        response = await flow.async_step_upload_sound({"source":"first"})
+        await asyncio.gather(response["progress_task"], return_exceptions=True)
+        self.assertEqual((await flow.async_step_upload_sound())["next_step_id"], "upload_sound")
+        form = await flow.async_step_upload_sound()
+        self.assertEqual(form["errors"]["base"], "sound_storage_full")
+        details = form["description_placeholders"]
+        self.assertEqual([details[k] for k in ("free","needed","reserve")], ["10.00","4.00","8"])
+        client.disconnect.assert_called_once()
+
+    async def test_queue_does_not_transfer_before_last_submit(self):
+        flow, client = self.file_flow()
+        flow_module.read_uploaded_sounds.return_value = [("one.wav", b"a")]
+        response = await flow.async_step_upload_sound({"source":"first", "add_more": True})
+        self.assertEqual(response["description_placeholders"]["selection"],"one.wav")
+        client.upload_sounds.assert_not_called()
+        flow_module.read_uploaded_sounds.return_value = [("two.wav", b"b")]
+        response = await flow.async_step_upload_sound({"source":"second"})
+        await response["progress_task"]
+        self.assertEqual([p[1] for p in client.upload_sounds.call_args.args[0]], [b"a", b"b"])
+        self.assertEqual((await flow.async_step_upload_sound())["next_step_id"],"upload_finish")
+        client.disconnect.assert_called_once()
+
+    async def test_multiple_delete_waits_for_explicit_confirmation(self):
+        flow, client = self.file_flow()
+        paths = ["/data/musics/music-ch/a.wav", "/data/musics/music-ch/b.wav"]
+        response = await flow.async_step_delete_sound({"path": paths})
+        self.assertEqual(response["description_placeholders"]["count"],"2")
+        await flow.async_step_confirm_delete_sound({"confirm": False})
+        client.delete_sounds.assert_not_called()
+        result = await flow.async_step_confirm_delete_sound({"confirm": True})
+        await result["progress_task"]
+        self.assertEqual(client.delete_sounds.call_args.args[0], paths)
+        self.assertEqual((await flow.async_step_confirm_delete_sound())["next_step_id"],"upload_finish")
 
     async def test_router_menu_keeps_media_and_shared_mqtt(self):
         flow, client = self.make_flow("router")

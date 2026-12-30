@@ -48,54 +48,25 @@ def valid_wav(frame_count: int = 320) -> bytes:
 class SoundStorageTests(unittest.TestCase):
     def setUp(self):
         self.client = client_module.AqaraM1SClient("192.0.2.1")
-        self.capacity_status = "OK"
-        self.available = 20 * 1024 * 1024
-        self.growth = 3 * 1024 * 1024
-        self.projected = self.available - self.growth
-        self.client.run_command = Mock(side_effect=self._remote_result)
-
-    def _remote_result(self, command, **_kwargs):
-        if "capacity_prefix=" in command:
-            return (
-                f"__M1S_SOUND_CAPACITY_{self.capacity_status}__|"
-                f"{self.available}|{self.growth}|{self.projected}|"
-                f"{client_module.SOUND_STORAGE_MIN_FREE_BYTES}"
-            )
-        return ""
+        self.client.run_command = Mock()
+        self.client._sound_reply = Mock(return_value="20480:8192")
 
     def test_single_capacity_check_accounts_for_replacement(self):
-        uploads = [("/data/musics/music-ch/two with space.wav", 5_678)]
-        result = self.client.validate_sound_upload_capacity(uploads)
-        self.assertEqual(result["projected_bytes"], self.projected)
-
-        commands = [call.args[0] for call in self.client.run_command.call_args_list]
-        final_command = next(command for command in commands if "capacity_prefix=" in command)
-        self.assertIn("growth=$((requested - existing))", final_command)
-        self.assertIn("two with space.wav", final_command)
-        self.assertIn(str(client_module.SOUND_STORAGE_MIN_FREE_BYTES), final_command)
-        syntax = subprocess.run(
-            shell_command("-n"),
-            input=final_command,
-            text=True,
-            capture_output=True,
-            check=False,
+        result = self.client.validate_sound_upload_capacity(
+            [("/data/musics/music-ch/two with space.wav", 5678)]
         )
-        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        self.assertEqual(result["growth_bytes"], 0)
+        self.assertEqual(result["projected_bytes"], 20*1024*1024 - 8192 - 65536)
+        self.assertIn("two with space.wav", self.client._sound_reply.call_args.args[0])
 
     def test_batch_is_refused_when_projected_free_is_below_reserve(self):
-        self.capacity_status = "LOW"
-        self.available = 9 * 1024 * 1024
-        self.growth = 2 * 1024 * 1024
-        self.projected = self.available - self.growth
+        self.client._sound_reply.return_value = "9216:0"
         with self.assertRaises(client_module.SoundStorageError) as raised:
             self.client.validate_sound_upload_capacity(
-                [("/data/musics/music-ch/new.wav", self.growth)]
+                [("/data/musics/music-ch/new.wav", 2*1024*1024)]
             )
-        self.assertEqual(raised.exception.projected_bytes, self.projected)
-        self.assertEqual(
-            raised.exception.reserve_bytes,
-            client_module.SOUND_STORAGE_MIN_FREE_BYTES,
-        )
+        self.assertEqual(raised.exception.projected_bytes, 7*1024*1024 - 65536)
+        self.assertEqual(raised.exception.reserve_bytes, 8*1024*1024)
 
     def test_upload_preflights_once_before_file(self):
         wav_one = valid_wav(320)
@@ -116,15 +87,13 @@ class SoundStorageTests(unittest.TestCase):
         self.client._upload_sound_base64_locked.assert_not_called()
         progress.assert_called_once_with(len(wav_one), len(wav_one))
 
-    def test_multiple_uploads_are_rejected_before_remote_write(self):
-        with self.assertRaisesRegex(ValueError, "one WAV"):
-            self.client.validate_sound_upload_capacity(
-                [
-                    ("/data/musics/music-ch/one.wav", 100),
-                    ("/data/musics/music-ch/two.wav", 200),
-                ]
-            )
-        self.client.run_command.assert_not_called()
+    def test_batch_uses_peak_space_and_reserves_old_destination(self):
+        self.client._sound_reply.side_effect = ["20000:0", "20000:8192"]
+        result = self.client.validate_sound_upload_capacity([
+            ("/data/musics/music-ch/one.wav", 4096),
+            ("/data/musics/music-ch/two.wav", 8192),
+        ])
+        self.assertEqual(result["projected_bytes"], 20000*1024 - 12288 - 65536)
 
     def test_failed_preflight_writes_no_file(self):
         self.client._sound_upload_capacity_locked = Mock(
@@ -168,13 +137,11 @@ class SoundStorageTests(unittest.TestCase):
         original_port = client_module.UPLOAD_PORT
         client_module.UPLOAD_PORT = port
         self.client.host = "127.0.0.1"
-        self.client.run_command = Mock(
-            side_effect=["__M1S_UPLOAD_LISTEN__", "__M1S_UPLOAD_OK__"]
-        )
+        self.client._sound_reply.side_effect = ["1234", str(len(content)), "closed"]
         progress = Mock()
         try:
-            self.client._upload_sound_tcp_locked(
-                "/data/musics/music-ch/socket-test.wav",
+            self.client._send_wav_tcp(
+                "tmp=/tmp/unused\n",
                 content,
                 progress,
             )
@@ -193,7 +160,7 @@ class SoundStorageTests(unittest.TestCase):
 
         def fail_tcp(_destination, payload, report):
             report(len(payload) // 2)
-            raise ConnectionError("probe failure")
+            raise client_module._WavTransferError("probe failure")
 
         def complete_fallback(_destination, payload, report):
             report(len(payload) // 4)
@@ -212,6 +179,7 @@ class SoundStorageTests(unittest.TestCase):
 
         self.assertEqual(reported[-1], len(content))
         self.assertEqual(reported, sorted(reported))
+        self.assertEqual(self.client._upload_sound_tcp_locked.call_count, 3)
 
     def test_capacity_rejects_system_folder_and_empty_batch(self):
         with self.assertRaises(ValueError):

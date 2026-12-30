@@ -54,7 +54,7 @@ from .media_group import AqaraM1SMediaGroupManager
 from .media_player import AqaraM1SRadioPlayer
 from .sound_player import AqaraM1SSoundPlayer
 from .local_audio import AqaraM1SLocalAudio
-from .sound_upload import destination_for_filename, read_uploaded_sound
+from .sound_upload import destination_for_filename, read_uploaded_sounds
 
 PLATFORMS = [
     "binary_sensor",
@@ -509,10 +509,8 @@ async def async_setup_entry(
         selected_entry_id, selected_client = await _get_target(call)
         _require_media_router(selected_client)
         source = call.data["source"]
-        filename, content = await hass.async_add_executor_job(
-            read_uploaded_sound, hass, source
-        )
-        destination = destination_for_filename(filename)
+        uploads = await hass.async_add_executor_job(read_uploaded_sounds, hass, source)
+        destinations = [(destination_for_filename(name), data) for name, data in uploads]
 
         def upload_with_isolated_client() -> None:
             upload_client = AqaraM1SClient(
@@ -523,24 +521,41 @@ async def async_setup_entry(
                 timeout=selected_client.timeout,
             )
             try:
-                upload_client.upload_sound(destination, content)
+                upload_client.upload_sounds(destinations)
             finally:
                 upload_client.disconnect()
 
-        await hass.async_add_executor_job(
-            upload_with_isolated_client
-        )
-        async_dispatcher_send(hass, sound_list_signal(selected_entry_id))
+        try:
+            await hass.async_add_executor_job(upload_with_isolated_client)
+        finally:
+            async_dispatcher_send(hass, sound_list_signal(selected_entry_id))
 
     async def delete_sound(call: ServiceCall) -> None:
         if call.data.get("confirm") is not True:
             raise ValueError("Explicit confirmation is required for WAV deletion")
         selected_entry_id, selected_client = await _get_target(call)
         _require_media_router(selected_client)
-        await hass.async_add_executor_job(
-            selected_client.delete_sound, call.data["path"]
-        )
-        async_dispatcher_send(hass, sound_list_signal(selected_entry_id))
+        paths = call.data["path"]
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, list):
+            raise ValueError("Select one WAV path or a list of WAV paths")
+
+        def delete_with_isolated_client():
+            client = AqaraM1SClient(
+                host=selected_client.host, port=selected_client.port,
+                username=selected_client.username, password=selected_client.password,
+                timeout=selected_client.timeout,
+            )
+            try:
+                client.delete_sounds(paths)
+            finally:
+                client.disconnect()
+
+        try:
+            await hass.async_add_executor_job(delete_with_isolated_client)
+        finally:
+            async_dispatcher_send(hass, sound_list_signal(selected_entry_id))
 
     async def refresh_sounds(call: ServiceCall) -> None:
         selected_entry_id, selected_client = await _get_target(call)

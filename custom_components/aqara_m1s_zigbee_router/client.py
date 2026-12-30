@@ -28,27 +28,27 @@ UART_REQUEST_REJOIN = bytes([0xA7, 0x52, 0x4A, 0x4E, 0xF1])
 UART_RESPONSE_REJOIN = bytes([0xA7, 0x4F, 0x4B, 0x00, 0xA3])
 
 UPLOAD_PORT = 12349
-UPLOAD_TEMP = "/tmp/ha_m1s_sound_upload.wav"
-UPLOAD_PID = "/tmp/ha_m1s_sound_upload_nc.pid"
 UPLOAD_COMMAND_TIMEOUT = 30.0
-UPLOAD_FINALIZE_TIMEOUT = 45.0
-UPLOAD_SOCKET_CHUNK_SIZE = 64 * 1024
-UPLOAD_BASE64_CHUNK_SIZE = 1024
-UPLOAD_FAST_TELNET_READ_TIMEOUT = 0.02
-UPLOAD_PROGRESS_CHUNKS = 16
-SOUND_DELETE_BASE64_CHUNK_SIZE = 512
-SOUND_DELETE_FINALIZE_TIMEOUT = 120.0
+UPLOAD_FINALIZE_TIMEOUT = 90.0
+UPLOAD_SOCKET_CHUNK_SIZE = 8192
 SOUND_STORAGE_MIN_FREE_BYTES = 8 * 1024 * 1024
 ONLINE_CHECK_ATTEMPTS = 3
 ONLINE_CHECK_TIMEOUT_SECONDS = 2.0
 ONLINE_CHECK_RETRY_DELAY_SECONDS = 0.2
 
 
-def _upload_cleanup_command() -> str:
-    return (
-        f"[ -f {UPLOAD_PID} ] && kill -9 \"$(cat {UPLOAD_PID})\" "
-        f"2>/dev/null; rm -f {UPLOAD_PID} {UPLOAD_TEMP}"
-    )
+_PHYSICAL_DIR = '[ -d "$d" ] && [ "$(cd "$d" && pwd -P)" = "$d" ]'
+_SOUND_LOCKS: dict[str, threading.Lock] = {}
+_UART_OWNER_REPLY = "printf '\\n%s%s\\n' '__M1S_ROUTER_MQTT_' 'OWNS_UART__'"
+
+
+def _sound_lock(host: str) -> threading.Lock:
+    return _SOUND_LOCKS.setdefault(host, threading.Lock())
+
+
+class _WavTransferError(OSError):
+    """Retryable failure before the atomic rename."""
+
 
 UART_STOP_COMMAND = (
     f"for f in {UART_CAT_PID} {UART_NC_PID}; do "
@@ -62,7 +62,7 @@ UART_START_COMMAND = (
     f"{{ [ -r {ROUTER_MQTT_IO_PID} ] && "
     f"kill -0 \"$(cat {ROUTER_MQTT_IO_PID})\" 2>/dev/null; }}; }} && "
     f"[ ! -e {ROUTER_MQTT_UART_MAINTENANCE} ]; then "
-    f"echo {ROUTER_MQTT_IO_OWNER_MARKER}; "
+    f"{_UART_OWNER_REPLY}; "
     "elif ! netstat -lnt 2>/dev/null | grep -q ':1886 '; then "
     + UART_STOP_COMMAND
     + f"; mkfifo {UART_FIFO}; "
@@ -346,7 +346,7 @@ class AqaraM1SClient:
             return self._uart_sock
 
         output = self.run_command(UART_START_COMMAND)
-        if ROUTER_MQTT_IO_OWNER_MARKER in output:
+        if any(line.strip() == ROUTER_MQTT_IO_OWNER_MARKER for line in output.splitlines()):
             raise RouterMQTTIOActiveError(
                 "Persistent Router MQTT IO owns the JN5189 UART"
             )
@@ -450,11 +450,11 @@ class AqaraM1SClient:
 
     def run_command(
         self, command: str, *, timeout: float | None = None,
-        connect_timeout: float | None = None,
+        connect_timeout: float | None = None, retry: bool = True,
     ) -> str:
         with self._lock:
             last_error: Exception | None = None
-            for attempt in range(2):
+            for attempt in range(2 if retry else 1):
                 try:
                     return self._run_command_locked(
                         command, timeout=timeout, connect_timeout=connect_timeout
@@ -763,10 +763,15 @@ class AqaraM1SClient:
         out = self.run_command(
             '__m1s_sound_rc=0\n'
             'if [ -d /data/musics ]; then\n'
-            'find /data/musics -type f -name "*.wav" 2>/dev/null || __m1s_sound_rc=$?\n'
+            'find /data/musics -type f -name "*.[wW][aA][vV]" 2>/dev/null || __m1s_sound_rc=$?\n'
             'else\n__m1s_sound_rc=1\nfi\n'
             'printf "\\n%s%s\\n" "__M1S_SOUND_SCAN_" "$__m1s_sound_rc"'
         )
+        # Telnet preserves raw bytes as latin1. Recover UTF-8 before reusing a path.
+        try:
+            out = out.encode("latin1").decode("utf-8")
+        except UnicodeError:
+            pass
         lines = [line.strip() for line in out.splitlines() if line.strip()]
         completed = [(index, line) for index, line in enumerate(lines)
                      if line.startswith("__M1S_SOUND_SCAN_")]
@@ -918,10 +923,10 @@ class AqaraM1SClient:
                     f"if grep -q '^MQTT_IO_ENABLED=1$' {ROUTER_MQTT_IO_CONF} "
                     f"2>/dev/null || {{ [ -r {ROUTER_MQTT_IO_PID} ] && "
                     f"kill -0 \"$(cat {ROUTER_MQTT_IO_PID})\" 2>/dev/null; }}; then "
-                    f"echo {ROUTER_MQTT_IO_OWNER_MARKER}; else "
+                    f"{_UART_OWNER_REPLY}; else "
                     f"printf '{escaped}' > /dev/ttyS1; fi"
                 )
-                if ROUTER_MQTT_IO_OWNER_MARKER in output:
+                if any(line.strip() == ROUTER_MQTT_IO_OWNER_MARKER for line in output.splitlines()):
                     raise RouterMQTTIOActiveError(
                         "Persistent Router MQTT IO owns the JN5189 UART"
                     )
@@ -1066,406 +1071,299 @@ class AqaraM1SClient:
 
     @staticmethod
     def _validate_sound_content(content: bytes) -> None:
+        if not isinstance(content, bytes) or len(content) > 20 * 1024 * 1024:
+            raise ValueError("Invalid WAV or file exceeds 20 MiB")
         try:
             with wave.open(io.BytesIO(content), "rb") as wav:
+                width = wav.getsampwidth()
                 valid = (
                     wav.getnchannels() == 1
-                    and wav.getframerate() == 32000
-                    and wav.getsampwidth() == 4
+                    and (wav.getframerate(), width) in ((32000, 4), (16000, 2))
                     and wav.getcomptype() == "NONE"
+                    and 0 < wav.getnframes() <= len(content) // width
+                    and int.from_bytes(content[4:8], "little") + 8 <= len(content)
+                    and len(wav.readframes(wav.getnframes())) == wav.getnframes() * width
                 )
         except (EOFError, wave.Error) as err:
             raise ValueError("The selected file is not a valid WAV file") from err
         if not valid:
             raise ValueError(
-                "WAV must be uncompressed PCM, mono, 32000 Hz, 32-bit little-endian"
+                "Expected a complete mono PCM WAV: 32000 Hz / 32-bit or 16000 Hz / 16-bit"
             )
 
-    def _sound_upload_capacity_locked(
-        self,
-        uploads: list[tuple[str, int]],
-    ) -> dict[str, int]:
-        """Reject one WAV before writing if /data would become too full."""
+    @staticmethod
+    def _sound_target(path: str) -> str:
+        # Keep terminal control characters out of the interactive shell.
+        if (any(ord(c) < 32 or ord(c) == 127 for c in path)
+                or len(shlex.quote(path).encode()) > 440
+                or len(PurePosixPath(path).name.encode()) > 255):
+            raise ValueError("Invalid WAV path")
+        return f"f={shlex.quote(path)}\n" + 'd="${f%/*}"\n'
+
+    def _sound_reply(self, command: str, *, retry: bool = True,
+                     timeout: float = UPLOAD_COMMAND_TIMEOUT) -> str:
+        """A literal echoed command must never count as a hub acknowledgement."""
+        tag = secrets.token_hex(8)
+        wrapped = f"answer() {{ printf '\\n%s%s:%s\\n' M1S_WAV_ {tag} \"$1\"; }}\n" + command
+        output = self.run_command(wrapped, timeout=timeout, retry=retry)
+        prefix = f"M1S_WAV_{tag}:"
+        answers = [s[len(prefix):] for s in output.splitlines() if s.startswith(prefix)]
+        if len(answers) != 1:
+            raise OSError("Missing or ambiguous WAV acknowledgement")
+        return answers[0]
+
+    def _sound_upload_capacity_locked(self, uploads: list[tuple[str, int]]) -> dict[str, int]:
+        """Account for old + temporary WAV coexisting, before starting any write."""
         if not uploads:
             raise ValueError("No sound files selected for upload")
-        if len(uploads) != 1:
-            raise ValueError("Upload accepts one WAV file at a time")
+        seen = set()
+        for destination, size in uploads:
+            if self._safe_sound_path(destination) != destination or destination.casefold() in seen:
+                raise ValueError("Invalid or duplicate destination")
+            self._sound_target(destination)
+            seen.add(destination.casefold())
+            if not isinstance(size, int) or not 0 < size <= 20 * 1024 * 1024:
+                raise ValueError("Invalid WAV size")
 
-        destination, size = uploads[0]
-        safe_destination = self._safe_sound_path(destination)
-        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-            raise ValueError("Invalid sound upload size")
+        growth = peak = 0
+        available = None
+        for destination, size in uploads:
+            reply = self._sound_reply(
+                self._sound_target(destination)
+                + 'free=$(df -k /data | awk \'END {if ($NF=="/data") print $4}\')\n'
+                'if [ ! -L "$d" ] && [ ! -L "$f" ] && '
+                '[ "$(cd /data/musics && pwd -P)" = /data/musics ]; then\n'
+                'if [ -f "$f" ]; then old=$(wc -c < "$f") && answer "$free:$old"; '
+                'elif [ ! -e "$f" ] && { [ -d "$d" ] || [ ! -e "$d" ]; }; then answer "$free:0"; fi\nfi'
+            )
+            free, sep, old = reply.partition(":")
+            if not sep or not free.isdecimal() or not old.strip().isdecimal():
+                raise OSError("Invalid /data space or destination metadata")
+            current = int(free) * 1024
+            available = current if available is None else min(available, current)
+            # Credit only whole blocks after rename, never rely on space
+            # released by shrinking a file. Recheck real space on each pass.
+            staged = ((size + 4095) // 4096) * 4096
+            peak = max(peak, growth + staged)
+            growth += max(0, staged - int(old) // 4096 * 4096)
 
-        quoted_destination = shlex.quote(safe_destination)
-        command = (
-            "capacity_prefix='__M1S_SOUND_CAPACITY_'; invalid=0; "
-            f"path={quoted_destination}; requested={size}; existing=0; "
-            "if [ -f \"$path\" ]; then "
-            "existing=$(wc -c < \"$path\" 2>/dev/null); "
-            "case \"$existing\" in ''|*[!0-9]*) invalid=1 ;; esac; fi; "
-            "available_kb=$(df -k /data 2>/dev/null | awk 'END {print $4}'); "
-            "case \"$available_kb\" in ''|*[!0-9]*) invalid=1 ;; esac; "
-            "if [ \"$invalid\" != 0 ]; then "
-            "echo __M1S_SOUND_CAPACITY_VALIDATION_ERROR__; "
-            "else growth=$((requested - existing)); "
-            "available=$((available_kb * 1024)); projected=$((available - growth)); "
-            f"reserve={SOUND_STORAGE_MIN_FREE_BYTES}; "
-            "if [ \"$projected\" -lt \"$reserve\" ]; then "
-            "printf '%s|%s|%s|%s|%s\\n' \"${capacity_prefix}LOW__\" "
-            "\"$available\" \"$growth\" \"$projected\" \"$reserve\"; "
-            "else printf '%s|%s|%s|%s|%s\\n' \"${capacity_prefix}OK__\" "
-            "\"$available\" \"$growth\" \"$projected\" \"$reserve\"; fi; fi"
-        )
-        output = self.run_command(command, timeout=UPLOAD_COMMAND_TIMEOUT)
+        required = peak + 64 * 1024  # UBIFS and directory overhead
+        projected = available - required
+        if projected < SOUND_STORAGE_MIN_FREE_BYTES:
+            raise SoundStorageError(
+                f"Insufficient /data space: {available} bytes free, {required} needed "
+                f"plus {SOUND_STORAGE_MIN_FREE_BYTES} reserved",
+                available_bytes=available, projected_bytes=projected,
+            )
+        return dict(available_bytes=available, growth_bytes=growth,
+                    projected_bytes=projected, reserve_bytes=SOUND_STORAGE_MIN_FREE_BYTES)
 
-        for status in ("OK", "LOW"):
-            marker = f"__M1S_SOUND_CAPACITY_{status}__|"
-            for line in output.splitlines():
-                clean_line = line.strip()
-                if not clean_line.startswith(marker):
-                    continue
-                parts = clean_line.removeprefix(marker).split("|")
-                if len(parts) != 4:
-                    continue
-                try:
-                    available, growth, projected, reserve = map(int, parts)
-                except ValueError:
-                    continue
-                result = {
-                    "available_bytes": available,
-                    "growth_bytes": growth,
-                    "projected_bytes": projected,
-                    "reserve_bytes": reserve,
-                }
-                if status == "LOW":
-                    raise SoundStorageError(
-                        "Upload would leave less than 8 MiB free on /data",
-                        available_bytes=available,
-                        projected_bytes=projected,
-                        reserve_bytes=reserve,
-                    )
-                return result
-        raise SoundStorageError(f"Sound storage capacity check failed: {output}")
-
-    def validate_sound_upload_capacity(
-        self,
-        uploads: list[tuple[str, int]],
-    ) -> dict[str, int]:
-        """Public, serialized preflight for the selected WAV upload."""
+    def validate_sound_upload_capacity(self, uploads: list[tuple[str, int]]) -> dict[str, int]:
         with self._lock:
             return self._sound_upload_capacity_locked(uploads)
 
     def upload_sounds(
-        self,
-        uploads: list[tuple[str, bytes]],
+        self, uploads: list[tuple[str, bytes]],
         progress: Callable[[int, int], None] | None = None,
     ) -> None:
-        """Preflight and upload a complete batch under one client lock."""
-        validated: list[tuple[str, bytes]] = []
-        seen: set[str] = set()
+        """Serialize across HA services and options flows, including isolated clients."""
         for destination, content in uploads:
-            safe_destination = self._safe_sound_path(destination)
-            if safe_destination in seen:
-                raise ValueError(f"Duplicate sound upload destination: {safe_destination}")
-            seen.add(safe_destination)
+            self._safe_sound_path(destination)
             self._validate_sound_content(content)
-            validated.append((safe_destination, content))
 
-        total_size = sum(len(content) for _, content in validated)
-        uploaded_size = 0
-        with self._lock:
-            self._sound_upload_capacity_locked(
-                [(destination, len(content)) for destination, content in validated]
-            )
-            for destination, content in validated:
-                file_progress_high_water = 0
+        total = sum(len(data) for _, data in uploads)
+        done = 0
+        with _sound_lock(self.host), self._lock:
+            self._sound_upload_capacity_locked([(p, len(b)) for p, b in uploads])
+            for index, (destination, content) in enumerate(uploads):
+                high_water = 0
 
-                def report_file_progress(current: int) -> None:
-                    nonlocal file_progress_high_water
-                    current = min(max(int(current), 0), len(content))
-                    if current <= file_progress_high_water:
-                        return
-                    file_progress_high_water = current
-                    if progress is not None:
-                        progress(uploaded_size + current, total_size)
+                def report(current: int) -> None:
+                    nonlocal high_water
+                    # Reserve the last byte for the final SHA-256 acknowledgement.
+                    current = min(current, len(content) - 1)
+                    if current > high_water and progress is not None:
+                        high_water = current
+                        progress(done + current, total)
 
                 try:
-                    self._upload_sound_tcp_locked(
-                        destination,
-                        content,
-                        report_file_progress,
-                    )
-                except Exception:
-                    # BusyBox base64 is slower but provides a proven fallback.
-                    self._upload_sound_base64_locked(
-                        destination,
-                        content,
-                        report_file_progress,
-                    )
-                uploaded_size += len(content)
+                    for attempt in range(3):
+                        if index or attempt or len(uploads) > 1:
+                            self._sound_upload_capacity_locked([(destination, len(content))])
+                        try:
+                            self._upload_sound_tcp_locked(destination, content, report)
+                            break
+                        except _WavTransferError:
+                            if attempt == 2:
+                                self._sound_upload_capacity_locked([(destination, len(content))])
+                                self._upload_sound_base64_locked(destination, content, report)
+                            else:
+                                time.sleep(0.3)
+                except OSError as err:
+                    raise OSError(f"WAV {index + 1}/{len(uploads)}: {destination}: {err}") from err
+                done += len(content)
                 if progress is not None:
-                    progress(uploaded_size, total_size)
+                    progress(done, total)
 
     def upload_sound(self, destination: str, content: bytes) -> None:
         self.upload_sounds([(destination, content)])
 
-    def _upload_sound_tcp_locked(
-        self,
-        destination: str,
-        content: bytes,
-        progress: Callable[[int], None] | None = None,
-    ) -> None:
-        """Upload a WAV through a one-shot BusyBox nc listener and verify it."""
-        parent = str(PurePosixPath(destination).parent)
-        expected_size = len(content)
-        expected_md5 = hashlib.md5(content).hexdigest()
-
-        # Kill only stale upload listeners created for this dedicated port.
-        # Do not use broad nc process kills because the hub can have unrelated nc services.
-        start_command = (
-            f"for p in $(ps w | grep '[n]c -l -p {UPLOAD_PORT}' | "
-            "awk '{print $1}'); do kill -9 \"$p\" 2>/dev/null; done; "
-            f'[ -f {UPLOAD_PID} ] && kill -9 "$(cat {UPLOAD_PID})" 2>/dev/null; '
-            f"rm -f {UPLOAD_PID} {UPLOAD_TEMP}; mkdir -p '{parent}'; "
-            f"nc -l -p {UPLOAD_PORT} > {UPLOAD_TEMP} "
-            "2>/tmp/ha_m1s_sound_upload.log & "
-            f"echo $! > {UPLOAD_PID}; "
-            "i=0; while [ $i -lt 50 ]; do "
-            f"netstat -lnt 2>/dev/null | grep -q ':{UPLOAD_PORT}' && "
-            "echo __M1S_UPLOAD_LISTEN__ && break; "
-            "sleep 0.1; i=$((i+1)); done"
+    def _stage_wav(self, destination: str, content: bytes, *, tcp: bool,
+                   progress: Callable[[int], None] | None) -> None:
+        target = self._sound_target(destination)
+        temp = str(PurePosixPath(destination).with_name(f".m1s-{secrets.token_hex(10)}.part"))
+        stage = f"tmp={shlex.quote(temp)}\n"
+        expected = f"{len(content)}:{hashlib.sha256(content).hexdigest()}"
+        guard = '[ ! -L "$f" ] && { [ ! -e "$f" ] || [ -f "$f" ]; }'
+        setup = (
+            target + stage
+            + 'if [ ! -e "$d" ] && [ ! -L "$d" ] && '
+            '[ "$(cd /data/musics && pwd -P)" = /data/musics ]; then mkdir "$d"; fi\n'
+            + _PHYSICAL_DIR + ' && ' + guard + ' && [ ! -e "$tmp" ] && [ ! -L "$tmp" ] && '
+            '( set -C; : > "$tmp" ) && answer ready'
         )
-        output = self.run_command(start_command, timeout=UPLOAD_COMMAND_TIMEOUT)
-        if "__M1S_UPLOAD_LISTEN__" not in output:
-            raise ConnectionError("WAV upload listener did not start")
-
-        upload_sock: socket.socket | None = None
-        last_error: OSError | None = None
-        for _ in range(30):
-            try:
-                upload_sock = socket.create_connection(
-                    (self.host, UPLOAD_PORT), timeout=2.0
-                )
-                upload_sock.settimeout(
-                    max(10.0, min(60.0, expected_size / 32768.0 + 10.0))
-                )
-                break
-            except OSError as err:
-                last_error = err
-                time.sleep(0.1)
-        if upload_sock is None:
-            assert last_error is not None
-            raise ConnectionError("Could not connect to WAV upload port") from last_error
-
+        if self._sound_reply(setup, retry=False) != "ready":
+            raise OSError("Cannot stage WAV safely")
         try:
-            view = memoryview(content)
-            sent_total = 0
-            while sent_total < expected_size:
-                sent = upload_sock.send(
-                    view[sent_total : sent_total + UPLOAD_SOCKET_CHUNK_SIZE]
-                )
-                if sent <= 0:
-                    raise ConnectionError("WAV upload socket closed during transfer")
-                sent_total += sent
-                if progress is not None:
-                    progress(sent_total)
-                # BusyBox nc on the M1S can close early when large payloads are
-                # pushed at full host speed. A tiny pause keeps the receiver stable.
-                time.sleep(0.002)
-            upload_sock.shutdown(socket.SHUT_WR)
-        finally:
-            upload_sock.close()
-
-        # nc is one-shot. Wait for it to close the file, then verify both size
-        # and MD5 before replacing any existing destination file.
-        finalize = (
-            "i=0; while [ $i -lt 100 ]; do "
-            f"pid=$(cat {UPLOAD_PID} 2>/dev/null); "
-            f"size=$(wc -c < {UPLOAD_TEMP} 2>/dev/null || echo 0); "
-            "[ -z \"$pid\" ] || ! kill -0 \"$pid\" 2>/dev/null || "
-            f"[ \"${{size:-0}}\" -ge {expected_size} ] && break; "
-            "sleep 0.2; i=$((i+1)); done; "
-            f"actual=$(wc -c < {UPLOAD_TEMP} 2>/dev/null); "
-            f"actual_md5=$(md5sum {UPLOAD_TEMP} 2>/dev/null | awk '{{print $1}}'); "
-            f"if [ \"$actual\" = \"{expected_size}\" ] && "
-            f"[ \"$actual_md5\" = \"{expected_md5}\" ]; then "
-            f"mv {UPLOAD_TEMP} '{destination}'; chmod 664 '{destination}' 2>/dev/null; "
-            f"rm -f {UPLOAD_PID}; echo __M1S_UPLOAD_OK__; "
-            "else echo __M1S_UPLOAD_VERIFY_ERROR__:$actual:$actual_md5; fi"
-        )
-        try:
-            output = self.run_command(finalize, timeout=UPLOAD_FINALIZE_TIMEOUT)
+            if tcp:
+                self._send_wav_tcp(stage, content, progress)
+            else:
+                self._send_wav_base64(stage, content, progress)
+            # Verify both paths on the hub. Never replay a rename following
+            # an ambiguous reply. The previous WAV survives a short transfer.
+            metadata = (
+                '[ -f "$p" ] && [ ! -L "$p" ] && n=$(wc -c < "$p") && '
+                'sum=$(sha256sum < "$p") && answer "$n:${sum%% *}"'
+            )
+            if self._sound_reply(stage + 'p="$tmp"\n' + metadata,
+                                 timeout=UPLOAD_FINALIZE_TIMEOUT) != expected:
+                raise _WavTransferError("Temporary WAV size or SHA-256 mismatch")
+            result = self._sound_reply(
+                target + stage + _PHYSICAL_DIR + " && " + guard + ' && [ -f "$tmp" ] && '
+                '[ ! -L "$tmp" ] && chmod 644 "$tmp" && mv -f "$tmp" "$f" && sync && '
+                'p="$f" && ' + metadata,
+                retry=False, timeout=UPLOAD_FINALIZE_TIMEOUT,
+            )
+            if result != expected:
+                raise OSError("Final WAV size or SHA-256 mismatch")
         except Exception:
+            # Remove only this random staging name, never the destination.
             try:
-                self.run_command(
-                    _upload_cleanup_command(),
-                    timeout=UPLOAD_COMMAND_TIMEOUT,
-                )
-            except Exception:
+                self.run_command(target + stage + _PHYSICAL_DIR
+                                 + ' && [ -f "$tmp" ] && [ ! -L "$tmp" ] && rm "$tmp"')
+            except OSError:
                 pass
             raise
-        if "__M1S_UPLOAD_OK__" not in output:
-            self.run_command(
-                _upload_cleanup_command(),
-                timeout=UPLOAD_COMMAND_TIMEOUT,
-            )
-            raise IOError(f"WAV upload verification failed: {output}")
-        if progress is not None:
-            progress(expected_size)
 
-    def _run_upload_chunk_locked(self, command: str) -> str:
-        """Run one fallback chunk without waiting for the normal quiet period."""
-        last_error: Exception | None = None
-        for attempt in range(2):
+    def _upload_sound_tcp_locked(self, destination, content, progress=None):
+        self._stage_wav(destination, content, tcp=True, progress=progress)
+
+    def _upload_sound_base64_locked(self, destination, content, progress=None):
+        self._stage_wav(destination, content, tcp=False, progress=progress)
+
+    def _send_wav_tcp(self, stage, content, progress):
+        """One short-lived receiver per WAV, paced as on the M1S Gen 1."""
+        port = UPLOAD_PORT
+        pid = self._sound_reply(
+            stage + f"if netstat -lnt | grep -q ':{port} '; then answer busy; else\n"
+            f'nc -l -p {port} </dev/null > "$tmp" 2>/dev/null &\n'
+            'pid=$!\nanswer "$pid"\nfi', retry=False,
+        )
+        if not pid.isdecimal() or int(pid) < 2:
+            raise _WavTransferError("WAV port busy or listener not confirmed")
+        try:
             try:
-                sock = self._connect_locked()
-                previous_timeout = sock.gettimeout()
-                sock.settimeout(UPLOAD_FAST_TELNET_READ_TIMEOUT)
-                try:
-                    return self._run_command_locked(
-                        command,
-                        timeout=UPLOAD_COMMAND_TIMEOUT,
-                    )
-                finally:
-                    if self._sock is sock:
-                        sock.settimeout(previous_timeout)
-            except (OSError, ConnectionError, TimeoutError) as err:
-                last_error = err
-                self._close_locked()
-                if attempt == 0:
-                    continue
-        assert last_error is not None
-        raise last_error
-
-    def _upload_sound_base64_locked(
-        self,
-        destination: str,
-        content: bytes,
-        progress: Callable[[int], None] | None = None,
-    ) -> None:
-        """Fallback upload over Telnet using small base64 chunks, with MD5 check."""
-        parent = str(PurePosixPath(destination).parent)
-        encoded = base64.b64encode(content).decode("ascii")
-        expected_size = len(content)
-        expected_md5 = hashlib.md5(content).hexdigest()
-        temp = "/tmp/ha_sound_upload.b64"
-        decoded = "/tmp/ha_sound_upload_decoded.wav"
-        self.run_command(
-            f"mkdir -p '{parent}'; rm -f {temp} {decoded}; : > {temp}",
-            timeout=UPLOAD_COMMAND_TIMEOUT,
-        )
-        for chunk_index, start in enumerate(
-            range(0, len(encoded), UPLOAD_BASE64_CHUNK_SIZE),
-            start=1,
-        ):
-            chunk = encoded[start : start + UPLOAD_BASE64_CHUNK_SIZE]
-            self._run_upload_chunk_locked(
-                f"printf '%s' '{chunk}' >> {temp}",
+                for attempt in range(6):
+                    try:
+                        connection = socket.create_connection((self.host, port), timeout=5)
+                        break
+                    except OSError:
+                        if attempt == 5:
+                            raise
+                        time.sleep(0.3)
+                with connection:
+                    connection.settimeout(20)
+                    for start in range(0, len(content), UPLOAD_SOCKET_CHUNK_SIZE):
+                        chunk = content[start:start + UPLOAD_SOCKET_CHUNK_SIZE]
+                        connection.sendall(chunk)
+                        if progress:
+                            progress(start + len(chunk))
+                        time.sleep(0.025)
+                    time.sleep(1)
+                    connection.shutdown(socket.SHUT_WR)
+                    connection.settimeout(8)
+                    try:
+                        while connection.recv(4096):
+                            pass
+                    except socket.timeout:
+                        pass
+                for _ in range(25):
+                    size = self._sound_reply(stage + 'n=$(wc -c < "$tmp") && answer "$n"')
+                    if size.strip() == str(len(content)):
+                        break
+                    if not size.strip().isdecimal() or int(size) > len(content):
+                        raise _WavTransferError("Invalid WAV length")
+                    time.sleep(0.4)
+                else:
+                    raise _WavTransferError("Incomplete WAV")
+            except OSError as err:
+                raise _WavTransferError(str(err)) from err
+        finally:
+            # Never kill a process based on a port number or stale PID alone.
+            response = self._sound_reply(
+                stage + f"pid={pid}\n"
+                'if [ "$(cat /proc/$pid/comm 2>/dev/null)" = nc ] && '
+                '[ "$(readlink /proc/$pid/fd/1)" = "$tmp" ]; then kill "$pid" 2>/dev/null; fi\n'
+                f"if ! netstat -lnt | grep -q ':{port} '; then answer closed; fi"
             )
-            end = min(start + len(chunk), len(encoded))
-            if progress is not None and (
-                chunk_index % UPLOAD_PROGRESS_CHUNKS == 0 or end == len(encoded)
-            ):
-                progress(min(expected_size, (end * expected_size) // len(encoded)))
-        output = self.run_command(
-            f"base64 -d {temp} > {decoded} && "
-            f"actual=$(wc -c < {decoded}); "
-            f"actual_md5=$(md5sum {decoded} | awk '{{print $1}}'); "
-            f"if [ \"$actual\" = \"{expected_size}\" ] && "
-            f"[ \"$actual_md5\" = \"{expected_md5}\" ]; then "
-            f"mv {decoded} '{destination}'; chmod 664 '{destination}' 2>/dev/null; "
-            "echo __M1S_UPLOAD_OK__; "
-            "else echo __M1S_UPLOAD_VERIFY_ERROR__:$actual:$actual_md5; fi; "
-            f"rm -f {temp} {decoded}",
-            timeout=UPLOAD_FINALIZE_TIMEOUT,
-        )
-        if "__M1S_UPLOAD_OK__" not in output:
-            raise IOError(f"Base64 WAV upload verification failed: {output}")
-        if progress is not None:
-            progress(expected_size)
+            if response != "closed":
+                raise OSError("WAV listener did not close")
 
-    def delete_sounds(self, paths: list[str]) -> int:
-        """Delete one confirmed non-system WAV selection without a backup."""
-        safe_paths = list(
-            dict.fromkeys(self._safe_deletable_sound_path(path) for path in paths)
-        )
+    def _send_wav_base64(self, stage, content, progress):
+        """Fallback decodes directly into the same staged WAV, without a RAM copy."""
+        for start in range(0, len(content), 384):
+            chunk = content[start:start + 384]
+            encoded = base64.b64encode(chunk).decode("ascii")
+            result = self._sound_reply(
+                stage + f'printf "%s" {encoded} | base64 -d >> "$tmp" && answer ok',
+                retry=False,
+            )
+            if result != "ok":
+                raise OSError("Fallback chunk was not acknowledged")
+            if progress:
+                progress(start + len(chunk))
+
+    def delete_sounds(self, paths: list[str], progress=None) -> int:
+        """Validate all WAVs first. Remove only one regular file per confirmation."""
+        safe_paths = list(dict.fromkeys(self._safe_deletable_sound_path(p) for p in paths))
         if not safe_paths:
             raise ValueError("No sound files selected")
-        relative_paths = [path.removeprefix("/") for path in safe_paths]
-        manifest = "".join(f"{path}\n" for path in relative_paths)
-        encoded = base64.b64encode(manifest.encode("utf-8")).decode("ascii")
-        token = secrets.token_hex(8)
-        manifest_path = f"/tmp/ha_m1s_sound_delete_{token}.list"
-        encoded_path = f"{manifest_path}.b64"
-        quoted_manifest = shlex.quote(manifest_path)
-        quoted_encoded = shlex.quote(encoded_path)
-        cleanup = f"rm -f {quoted_manifest} {quoted_encoded}"
-
-        setup_output = self.run_command(
-            "stage_prefix='__M1S_DELETE_STAGE_'; "
-            f"{cleanup}; : > {quoted_encoded} && "
-            "printf '%s\\n' \"${stage_prefix}READY__\"",
-            timeout=UPLOAD_COMMAND_TIMEOUT,
-        )
-        if "__M1S_DELETE_STAGE_READY__" not in setup_output:
-            raise IOError(f"Sound deletion staging failed: {setup_output}")
-
-        output = ""
-        try:
-            for index in range(0, len(encoded), SOUND_DELETE_BASE64_CHUNK_SIZE):
-                chunk = encoded[index:index + SOUND_DELETE_BASE64_CHUNK_SIZE]
-                chunk_output = self.run_command(
-                    "chunk_prefix='__M1S_DELETE_CHUNK_'; "
-                    f"printf '%s' '{chunk}' >> {quoted_encoded} && "
-                    "printf '%s\\n' \"${chunk_prefix}OK__\"",
-                    timeout=UPLOAD_COMMAND_TIMEOUT,
-                )
-                if "__M1S_DELETE_CHUNK_OK__" not in chunk_output:
-                    raise IOError(f"Sound deletion manifest upload failed: {chunk_output}")
-
-            command = (
-                "delete_prefix='__M1S_SOUND_DELETE_'; "
-                f"LIST={quoted_manifest}; ENCODED={quoted_encoded}; "
-                "if ! base64 -d \"$ENCODED\" > \"$LIST\"; then "
-                "echo __M1S_SOUND_MANIFEST_ERROR__; "
-                "elif [ ! -s \"$LIST\" ]; then "
-                "echo __M1S_SOUND_MANIFEST_EMPTY__; "
-                "else "
-                "rm -f \"$ENCODED\"; validate_failed=0; "
-                "while IFS= read -r path; do "
-                "case \"$path\" in "
-                "data/musics/music-us/*) validate_failed=1; break ;; "
-                "data/musics/*.wav|data/musics/*.WAV) ;; "
-                "*) validate_failed=1; break ;; esac; "
-                "if [ ! -f \"/$path\" ]; then validate_failed=1; break; fi; "
-                "done < \"$LIST\"; sync; "
-                "if [ \"$validate_failed\" != 0 ]; then "
-                "echo __M1S_SOUND_DELETE_VALIDATION_ERROR__; "
-                "else delete_failed=0; deleted=0; "
-                "while IFS= read -r path; do "
-                "if rm -f \"/$path\"; then deleted=$((deleted + 1)); "
-                "else delete_failed=1; break; fi; "
-                "done < \"$LIST\"; sync; "
-                "if [ \"$delete_failed\" = 0 ]; then "
-                "printf '%s:%s\\n' \"${delete_prefix}OK__\" \"$deleted\"; "
-                "else echo __M1S_SOUND_DELETE_ERROR__:$deleted; fi; fi; fi; "
-                "rm -f \"$LIST\" \"$ENCODED\""
-            )
-            output = self.run_command(command, timeout=SOUND_DELETE_FINALIZE_TIMEOUT)
-        finally:
-            try:
-                self.run_command(cleanup, timeout=UPLOAD_COMMAND_TIMEOUT)
-            except (OSError, ConnectionError, TimeoutError):
-                pass
-
-        marker = "__M1S_SOUND_DELETE_OK__:"
-        for line in output.splitlines():
-            clean_line = line.strip()
-            if clean_line.startswith(marker):
-                deleted_text = clean_line.removeprefix(marker).strip()
-                if deleted_text.isdigit() and int(deleted_text) == len(safe_paths):
-                    return int(deleted_text)
-        raise IOError(f"Sound deletion failed: {output}")
+        targets = [self._sound_target(path) for path in safe_paths]
+        check = (_PHYSICAL_DIR + ' && [ -f "$f" ] && [ ! -L "$f" ] && '
+                 'ino=$(ls -di "$f" | awk \'{print $1}\') && [ -n "$ino" ]')
+        with _sound_lock(self.host), self._lock:
+            inodes = []
+            for target in targets:
+                ino = self._sound_reply(target + check + ' && answer "$ino"')
+                if not ino.isdecimal():
+                    raise OSError("Unsafe or missing WAV")
+                inodes.append(ino)
+            for i, (target, ino) in enumerate(zip(targets, inodes)):
+                try:
+                    result = self._sound_reply(
+                        target + check + f' && [ "$ino" = {ino} ] && rm "$f" && '
+                        '[ -d "$d" ] && [ ! -e "$f" ] && [ ! -L "$f" ] && answer removed',
+                        retry=False,
+                    )
+                    if result != "removed":
+                        raise OSError("Missing deletion acknowledgement")
+                except OSError as err:
+                    raise OSError(f"{i}/{len(targets)} deleted, check {safe_paths[i]}") from err
+                if progress:
+                    progress(i + 1, len(targets))
+            if self._sound_reply("sync && answer synced", timeout=UPLOAD_FINALIZE_TIMEOUT) != "synced":
+                raise OSError("WAV deletion sync not confirmed")
+        return len(targets)
 
     def delete_sound(self, path: str) -> int:
         return self.delete_sounds([path])

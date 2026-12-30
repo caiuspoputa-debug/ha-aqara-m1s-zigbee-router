@@ -13,6 +13,7 @@ from homeassistant.const import (
     CONF_USERNAME,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.selector import (
     BooleanSelector,
     FileSelector,
@@ -36,12 +37,13 @@ from .const import (
     DEFAULT_USERNAME,
     DATA_CLIENTS,
     DOMAIN,
+    sound_list_signal,
 )
 from .client import AqaraM1SClient, NetworkChangeError, RouterMQTTResumeError, SoundStorageError
 from . import wifi_boot_result
 from .device import entry_title_with_host
 from .coordinator_profile import COORDINATOR_OPTIONS
-from .sound_upload import destination_for_filename, read_uploaded_sounds
+from .sound_upload import destination_for_filename, read_uploaded_sounds, validate_selection
 
 _LOGGER = logging.getLogger(__name__)
 SOUND_RELOAD_DELAY_SECONDS = 1.0
@@ -220,6 +222,10 @@ class AqaraM1SZigbeeRouterOptionsFlow(
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         super().__init__(config_entry)
+        self._queued_sounds: list[tuple[str, bytes]] = []
+        self._space_info = ("?", "?", "8")
+        self._delete_task: asyncio.Task | None = None
+        self._delete_failed = False
         self._upload_task: asyncio.Task[None] | None = None
         self._upload_error: str | None = None
         self._upload_filename: str | None = None
@@ -248,29 +254,6 @@ class AqaraM1SZigbeeRouterOptionsFlow(
             username=data.get(CONF_USERNAME, DEFAULT_USERNAME),
             password=data.get(CONF_PASSWORD, DEFAULT_PASSWORD),
         )
-
-    def _validate_upload_capacity_isolated(
-        self,
-        uploads: list[tuple[str, int]],
-    ) -> dict[str, int]:
-        """Preflight an upload without waiting for the runtime client's lock."""
-        client = self._new_operation_client()
-        try:
-            return client.validate_sound_upload_capacity(uploads)
-        finally:
-            client.disconnect()
-
-    def _upload_sounds_isolated(
-        self,
-        uploads: list[tuple[str, bytes]],
-        progress,
-    ) -> None:
-        """Upload through a dedicated client and always close its Telnet socket."""
-        client = self._new_operation_client()
-        try:
-            client.upload_sounds(uploads, progress)
-        finally:
-            client.disconnect()
 
     async def async_step_init(self, user_input=None):
         if self._coordinator_only:
@@ -646,88 +629,66 @@ class AqaraM1SZigbeeRouterOptionsFlow(
             )
 
     async def async_step_upload_finish(self, user_input=None):
-        """Close confirmed upload and reload immediately afterward."""
-        entry_id = self.config_entry.entry_id
-
-        async def _reload_after_close() -> None:
-            await asyncio.sleep(0)
-            try:
-                await self.hass.config_entries.async_reload(entry_id)
-            except Exception:
-                _LOGGER.exception(
-                    "Aqara M1S automatic reload failed after WAV upload"
-                )
-
-        self.hass.async_create_task(
-            _reload_after_close(),
-            f"{DOMAIN} reload after WAV upload",
-        )
+        """Close the file manager without restarting media or UART."""
         return self.async_create_entry(title="", data={})
 
     async def async_step_finish(self, user_input=None):
-        """Close sound management now and reload the config entry afterward."""
-        entry_id = self.config_entry.entry_id
-        self.hass.async_create_task(
-            self._async_reload_after_flow_close(entry_id),
-            f"{DOMAIN} reload after sound management",
-        )
+        """Close the options flow."""
         return self.async_create_entry(title="", data={})
 
-    async def _async_upload_sounds(
-        self,
-        uploads: list[tuple[str, bytes]],
-    ) -> None:
-        """Upload one WAV and expose determinate progress throughout the transfer."""
+    async def _async_sound_job(self, uploads=None, paths=None):
+        """Keep the UI responsive while the hub confirms each WAV."""
         self.async_update_progress(0.01)
-        destinations = [
-            (destination_for_filename(filename), content)
-            for filename, content in uploads
-        ]
 
-        def report_progress(uploaded_size: int, total_size: int) -> None:
-            ratio = min(uploaded_size / (total_size or 1), 1.0)
-            progress = min(0.98, 0.02 + ratio * 0.96)
-            self.hass.loop.call_soon_threadsafe(self.async_update_progress, progress)
+        def report(current, total):
+            value = min(0.98, 0.02 + 0.96 * current / (total or 1))
+            self.hass.loop.call_soon_threadsafe(self.async_update_progress, value)
 
-        await self.hass.async_add_executor_job(
-            self._upload_sounds_isolated,
-            destinations,
-            report_progress,
-        )
-        self.async_update_progress(1.0)
+        client = self._new_operation_client()
+
+        def run():
+            try:
+                if paths is not None:
+                    client.delete_sounds(paths, report)
+                else:
+                    client.upload_sounds(
+                        [(destination_for_filename(n), b) for n, b in uploads], report
+                    )
+            finally:
+                client.disconnect()
+
+        try:
+            await self.hass.async_add_executor_job(run)
+            self.async_update_progress(1.0)
+        finally:
+            # Partial batches also need a fresh scan. No entry reload or media stop.
+            async_dispatcher_send(self.hass, sound_list_signal(self.config_entry.entry_id))
 
     async def async_step_upload_sound(self, user_input=None):
         if self._coordinator_only:
             return self.async_abort(reason="coordinator_only")
         errors = {}
-
         if self._upload_task is not None:
             if not self._upload_task.done():
-                return self.async_show_progress(
-                    step_id="upload_sound",
-                    progress_action="uploading_sounds",
-                    progress_task=self._upload_task,
-                    description_placeholders={
-                        "filename": self._upload_filename or "WAV",
-                    },
-                )
-
+                return self._show_wav_progress()
             try:
                 await self._upload_task
             except SoundStorageError as err:
-                _LOGGER.warning("WAV upload refused by storage reserve: %s", err)
                 self._upload_error = "sound_storage_full"
-                next_step_id = "upload_sound"
-            except Exception as err:
-                _LOGGER.exception("WAV upload failed: %s", err)
+                if err.available_bytes is not None and err.projected_bytes is not None:
+                    self._space_info = (
+                        f"{err.available_bytes / 1048576:.2f}",
+                        f"{(err.available_bytes - err.projected_bytes) / 1048576:.2f}",
+                        f"{err.reserve_bytes / 1048576:g}",
+                    )
+            except Exception:
+                _LOGGER.exception("WAV transfer failed")
                 self._upload_error = "upload_failed"
-                next_step_id = "upload_sound"
-            else:
-                next_step_id = "upload_finish"
             finally:
                 self._upload_task = None
-
-            return self.async_show_progress_done(next_step_id=next_step_id)
+            return self.async_show_progress_done(
+                next_step_id="upload_sound" if self._upload_error else "upload_finish"
+            )
 
         if self._upload_error:
             errors["base"] = self._upload_error
@@ -735,66 +696,56 @@ class AqaraM1SZigbeeRouterOptionsFlow(
 
         if user_input is not None:
             try:
-                uploads = await self.hass.async_add_executor_job(
-                    read_uploaded_sounds,
-                    self.hass,
-                    user_input["source"],
+                uploads = self._queued_sounds.copy()
+                if user_input.get("source"):
+                    uploads += await self.hass.async_add_executor_job(
+                        read_uploaded_sounds, self.hass, user_input["source"]
+                    )
+                validate_selection(uploads)
+                if user_input.get("add_more"):
+                    self._queued_sounds = uploads
+                    return await self.async_step_upload_sound()
+                self._queued_sounds = []
+                self._upload_filename = uploads[0][0] if len(uploads) == 1 else f"{len(uploads)} WAV"
+                self._upload_task = self.hass.async_create_task(
+                    self._async_sound_job(uploads=uploads), f"{DOMAIN} WAV upload"
                 )
+                return self._show_wav_progress()
             except (OSError, ValueError, RuntimeError) as err:
-                _LOGGER.exception("WAV upload failed: %s", err)
-                errors["base"] = "upload_failed"
-            else:
-                destinations = [
-                    (destination_for_filename(filename), len(content))
-                    for filename, content in uploads
-                ]
-                try:
-                    await self.hass.async_add_executor_job(
-                        self._validate_upload_capacity_isolated,
-                        destinations,
-                    )
-                except SoundStorageError as err:
-                    _LOGGER.warning(
-                        "WAV upload refused by storage reserve before progress: %s",
-                        err,
-                    )
-                    errors["base"] = "sound_storage_full"
-                except Exception as err:
-                    _LOGGER.exception("WAV upload preflight failed: %s", err)
-                    errors["base"] = "upload_failed"
-                else:
-                    self._upload_filename = uploads[0][0]
-                    self._upload_task = self.hass.async_create_task(
-                        self._async_upload_sounds(uploads),
-                        f"{DOMAIN} WAV upload",
-                    )
-                    return self.async_show_progress(
-                        step_id="upload_sound",
-                        progress_action="uploading_sounds",
-                        progress_task=self._upload_task,
-                        description_placeholders={
-                            "filename": self._upload_filename,
-                        },
-                    )
+                _LOGGER.warning("Invalid WAV selection: %s", err)
+                errors["base"] = "invalid_sound_selection"
 
+        free, needed, reserve = self._space_info
+        self._space_info = ("?", "?", "8")
         return self.async_show_form(
             step_id="upload_sound",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("source"): FileSelector(
-                        FileSelectorConfig(
-                            accept=".wav,audio/wav,audio/x-wav,audio/vnd.wave"
-                        )
-                    )
-                }
-            ),
+            data_schema=vol.Schema({
+                vol.Optional("source"): FileSelector(FileSelectorConfig(
+                    accept=".wav,.zip,audio/wav,audio/x-wav,audio/vnd.wave,application/zip"
+                )),
+                vol.Optional("add_more", default=False): BooleanSelector(),
+            }),
+            description_placeholders={
+                "selection": ", ".join(n for n, _ in self._queued_sounds) or "—",
+                "free": free, "needed": needed, "reserve": reserve,
+            },
             errors=errors,
+        )
+
+    def _show_wav_progress(self):
+        return self.async_show_progress(
+            step_id="upload_sound", progress_action="uploading_sounds",
+            progress_task=self._upload_task,
+            description_placeholders={"filename": self._upload_filename or "WAV"},
         )
 
     async def async_step_delete_sound(self, user_input=None):
         if self._coordinator_only:
             return self.async_abort(reason="coordinator_only")
         errors = {}
+        if self._delete_failed:
+            errors["base"] = "delete_failed"
+            self._delete_failed = False
         if user_input is not None:
             selected_paths = user_input.get("path", [])
             if not selected_paths:
@@ -802,7 +753,7 @@ class AqaraM1SZigbeeRouterOptionsFlow(
             else:
                 if isinstance(selected_paths, str):
                     selected_paths = [selected_paths]
-                self._pending_sound_delete_paths = list(selected_paths)
+                self._pending_sound_delete_paths = list(dict.fromkeys(selected_paths))
                 return await self.async_step_confirm_delete_sound()
 
         try:
@@ -810,14 +761,14 @@ class AqaraM1SZigbeeRouterOptionsFlow(
                 self._client.list_sounds
             )
         except (OSError, RuntimeError):
-            sounds = []
+            return self.async_abort(reason="sound_scan_failed")
         managed_sounds = sorted(
             path
             for path in sounds
             if self._client.is_deletable_sound_path(path)
         )
         if not managed_sounds:
-            return await self.async_step_init()
+            return self.async_abort(reason='sound_scan_failed' if errors else 'no_managed_sounds')
 
         return self.async_show_form(
             step_id="delete_sound",
@@ -838,40 +789,40 @@ class AqaraM1SZigbeeRouterOptionsFlow(
     async def async_step_confirm_delete_sound(self, user_input=None):
         if self._coordinator_only:
             return self.async_abort(reason="coordinator_only")
-        if not self._pending_sound_delete_paths:
+        paths = self._pending_sound_delete_paths
+        if not paths:
             return await self.async_step_delete_sound()
+        if self._delete_task is not None and self._delete_task.done():
+            try:
+                await self._delete_task
+            except Exception:
+                _LOGGER.exception("WAV deletion failed on %s", self._client.host)
+                self._delete_failed = True
+            finally:
+                self._delete_task = None
+                self._pending_sound_delete_paths = []
+            return self.async_show_progress_done(
+                next_step_id="delete_sound" if self._delete_failed else "upload_finish"
+            )
 
         errors = {}
-        if user_input is not None:
-            if not user_input.get("confirm", False):
+        if self._delete_task is None and user_input is not None:
+            if user_input.get("confirm") is not True:
                 errors["base"] = "sound_delete_confirmation_required"
             else:
-                try:
-                    await self.hass.async_add_executor_job(
-                        self._client.delete_sounds,
-                        self._pending_sound_delete_paths,
-                    )
-                except (OSError, ValueError, RuntimeError) as err:
-                    _LOGGER.warning(
-                        "WAV deletion failed for %s: %s",
-                        self._client.host,
-                        err,
-                    )
-                    errors["base"] = "delete_failed"
-                else:
-                    self._pending_sound_delete_paths = []
-                    return await self.async_step_finish()
-
+                self._delete_task = self.hass.async_create_task(
+                    self._async_sound_job(paths=paths), f"{DOMAIN} WAV delete"
+                )
+        if self._delete_task is not None:
+            return self.async_show_progress(
+                step_id="confirm_delete_sound", progress_action="deleting_sounds",
+                progress_task=self._delete_task,
+                description_placeholders={"count": str(len(paths))},
+            )
         return self.async_show_form(
             step_id="confirm_delete_sound",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("confirm", default=False): BooleanSelector(),
-                }
-            ),
-            description_placeholders={
-                "count": str(len(self._pending_sound_delete_paths)),
-            },
+            data_schema=vol.Schema({vol.Required("confirm", default=False): BooleanSelector()}),
+            description_placeholders={"count": str(len(paths)), "files": "\n".join(paths)},
             errors=errors,
         )
 

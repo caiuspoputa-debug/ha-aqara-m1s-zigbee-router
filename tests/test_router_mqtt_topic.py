@@ -169,7 +169,16 @@ restart)
 *) exit 1 ;;
 esac
 """)
-        args = shell_command(shell_path(SCRIPT))
+        tested = SCRIPT
+        if os.environ.get("M1S_TEST_BUSYBOX"):
+            # Standalone BusyBox ash prefers built-in applets over PATH. Keep
+            # the fixture isolated from the test laptop's real IP and ports.
+            tested = self.root / "isolated.sh"
+            self.write_executable(tested, "".join(
+                f'{name}() {{ "$M1S_TOPIC_SYNC_ROOT/commands/{name}" "$@"; }}\n'
+                for name in ("ifconfig", "netstat", "cmp", "rmdir")
+            ) + SCRIPT.read_text())
+        args = shell_command(shell_path(tested))
         args[0] = shutil.which(args[0]) or args[0]
         self.args = args
         self.environment = dict(os.environ, M1S_TOPIC_SYNC_ROOT=shell_path(self.root),
@@ -386,6 +395,68 @@ esac
         self.assertEqual(self.conf.read_text(), "MQTT_IO_ENABLED=1\nTOPIC_ID=AUTO\n")
         self.assertEqual((self.root / "restarts").read_text(), "restart\n")
         self.assertFalse((self.root / "tmp/m1s_router_topic_sync.lock").exists())
+
+    def test_slow_boot_defers_until_ring_frame(self):
+        proc = self.root / "proc"
+        proc.mkdir()
+        (proc / "uptime").write_text("33.3 14.0\n")
+        boot = self.root / "tmp/post_init.log"
+        for state in ("Telnet start requested", "JN5189 Router reset released"):
+            boot.write_text(state + "\n")
+            self.assertIn("SYNC_DEFERRED", self.run_script().stdout)
+            self.assert_not_restarted()
+        boot.write_text("JN5189 Router reset released\nRing light OFF sent\n")
+        self.assertIn("SYNC_REPAIRED", self.run_script().stdout)
+
+    def test_older_boot_without_markers_has_bounded_grace(self):
+        (self.root / "proc").mkdir()
+        uptime = self.root / "proc/uptime"
+        uptime.write_text("119.9 1")
+        self.assertIn("SYNC_DEFERRED", self.run_script().stdout)
+        uptime.write_text("120.0 2")
+        self.assertIn("SYNC_REPAIRED", self.run_script().stdout)
+
+    def test_early_lux_failure_retries_once_then_waits_for_fresh_publish(self):
+        self.broker_fixture()
+        self.broker.write_bytes(self.profile)
+        self.pending.write_text("3\n")
+        warning = "MQTT connected and command topics subscribed\nWARN initial lux refresh unavailable\n"
+        with self.log.open("a") as log:
+            log.write(warning)
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_LISTENER="tcp 0 0 0.0.0.0:12349 0.0.0.0:* LISTEN")
+        self.assert_not_restarted()
+        with self.assertRaises(RuntimeError):
+            self.push(TEST_FRESH_LOG="0")
+        with self.log.open("a") as log:
+            log.write(warning)
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                self.push()
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+        with self.log.open("a") as log:
+            log.write("MQTT connected and command topics subscribed\ninitial state, lux and telemetry published\n")
+        self.assertEqual(self.push(), "repaired")
+        self.assertEqual(self.push(), "ready")
+        self.assertFalse(self.pending.exists())
+        self.assertFalse((self.root/"tmp/m1s_router_mqtt_lux.retried").exists())
+
+    def test_failed_lux_recovery_is_not_replayed(self):
+        self.broker_fixture()
+        self.broker.write_bytes(self.profile)
+        self.pending.write_text("1")
+        self.log.write_text("MQTT connected and command topics subscribed\nWARN initial lux refresh unavailable\n")
+        for _ in range(3):
+            with self.assertRaises(RuntimeError):
+                self.push(TEST_RESTART_FAIL="1")
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
+
+    def test_initial_lux_failure_without_pending_is_also_repaired(self):
+        self.runtime.write_text("TOPIC_ID=210\n")
+        self.log.write_text("MQTT connected and command topics subscribed\nWARN initial lux refresh unavailable\n")
+        self.assertIn("SYNC_REPAIRED", self.run_script().stdout)
+        self.assertIn("SYNC_READY", self.run_script().stdout)
+        self.assertEqual((self.root / "restarts").read_text(), "restart\n")
 
     def test_correct_topic_is_idempotent(self):
         self.runtime.write_text("TOPIC_ID=210\n")

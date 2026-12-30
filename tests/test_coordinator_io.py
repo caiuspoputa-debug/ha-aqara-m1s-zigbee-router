@@ -402,7 +402,30 @@ class CoordinatorMQTTTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_uart_guard_allows_only_explicit_maintenance_window(self):
         self.assertIn(client_module.ROUTER_MQTT_UART_MAINTENANCE, client_module.UART_START_COMMAND)
-        self.assertIn(client_module.ROUTER_MQTT_IO_OWNER_MARKER, client_module.UART_START_COMMAND)
+        self.assertNotIn(client_module.ROUTER_MQTT_IO_OWNER_MARKER, client_module.UART_START_COMMAND)
+        self.assertIn(client_module._UART_OWNER_REPLY, client_module.UART_START_COMMAND)
+
+    async def test_rgb_and_uart_only_reject_real_mqtt_ownership(self):
+        marker = client_module.ROUTER_MQTT_IO_OWNER_MARKER
+        for echo in (True, False):
+            for real in (True, False):
+                def shell(cmd):
+                    self.assertNotIn(marker, cmd)
+                    self.assertIn(client_module._UART_OWNER_REPLY, cmd)
+                    return (cmd if echo else "") + ("\n" + marker + "\n" if real else "")
+                client = client_module.AqaraM1SClient("192.0.2.1")
+                client.run_command = Mock(side_effect=shell)
+                client._uart_send_locked = Mock(side_effect=OSError("no proxy"))
+                with patch.object(client_module.socket, "create_connection", return_value=Mock()):
+                    if real:
+                        with self.assertRaises(client_module.RouterMQTTIOActiveError):
+                            client._connect_uart_locked()
+                        with self.assertRaises(client_module.RouterMQTTIOActiveError):
+                            client.set_rgb(1, 2, 3)
+                    else:
+                        self.assertIsNotNone(client._connect_uart_locked())
+                        client.set_rgb(1, 2, 3)
+                self.assertEqual(client.run_command.call_count, 2)
 
     async def test_online_probe_reports_offline_after_all_attempts_fail(self):
         client = client_module.AqaraM1SClient("192.168.0.220")

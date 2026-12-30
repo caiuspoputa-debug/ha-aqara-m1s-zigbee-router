@@ -35,86 +35,42 @@ client_module = load("client")
 class SoundDeleteTests(unittest.TestCase):
     def setUp(self):
         self.client = client_module.AqaraM1SClient("192.0.2.1")
-        self._encoded_chunks = []
         self.client.run_command = Mock(side_effect=self._remote_result)
 
     def _remote_result(self, command, **_kwargs):
-        if "stage_prefix='__M1S_DELETE_STAGE_'" in command:
-            self._encoded_chunks = []
-            return "__M1S_DELETE_STAGE_READY__"
-        if "chunk_prefix='__M1S_DELETE_CHUNK_'" in command:
-            match = re.search(r"printf '%s' '([^']+)' >>", command)
-            if match:
-                self._encoded_chunks.append(match.group(1))
-            return "__M1S_DELETE_CHUNK_OK__"
-        if "delete_prefix='__M1S_SOUND_DELETE_'" in command:
-            manifest = base64.b64decode("".join(self._encoded_chunks)).decode()
-            count = len([line for line in manifest.splitlines() if line])
-            return f"__M1S_SOUND_DELETE_OK__:{count}"
-        return ""
+        tag = re.search(r"M1S_WAV_ ([a-f0-9]+)", command)[1]
+        reply = "synced" if "answer synced" in command else (
+            "removed" if "answer removed" in command else "1234")
+        return f"{command}\nM1S_WAV_{tag}:{reply}\n"
 
-    def test_direct_delete_uses_validated_manifest_without_backup(self):
-        paths = [
-            "/data/musics/music-ch/custom.wav",
-            "/data/musics/original/door bell.wav",
-        ]
-        deleted = self.client.delete_sounds(paths)
-        self.assertEqual(deleted, 2)
+    def test_direct_delete_validates_first_without_backup_or_recursion(self):
+        paths = ["/data/musics/music-ch/custom.wav", "/data/musics/original/door bell.wav"]
+        self.assertEqual(self.client.delete_sounds(paths), 2)
         commands = [call.args[0] for call in self.client.run_command.call_args_list]
-        command = next(value for value in commands if "delete_prefix=" in value)
-        self.assertNotIn("tar -czf", command)
-        self.assertNotIn("m1s_sound_backups", command)
-        self.assertIn("data/musics/music-us/*", command)
-        self.assertLess(command.index("validate_failed=0"), command.index("deleted=0"))
-        syntax = subprocess.run(
-            shell_command("-n"),
-            input=command,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(syntax.returncode, 0, syntax.stderr)
-        self.assertNotIn(paths[0], command)
-        self.assertNotIn(paths[1], command)
-        encoded_chunks = [
-            re.search(r"printf '%s' '([^']+)' >>", value).group(1)
-            for value in commands
-            if "printf '%s'" in value
-        ]
-        manifest = base64.b64decode("".join(encoded_chunks)).decode()
-        self.assertEqual(
-            manifest,
-            "data/musics/music-ch/custom.wav\n"
-            "data/musics/original/door bell.wav\n",
-        )
-        final_call = next(
-            call
-            for call in self.client.run_command.call_args_list
-            if "delete_prefix=" in call.args[0]
-        )
-        self.assertEqual(
-            final_call.kwargs["timeout"],
-            client_module.SOUND_DELETE_FINALIZE_TIMEOUT,
-        )
+        self.assertEqual(len(commands), 5)
+        for i, command in enumerate(commands):
+            self.assertNotIn("tar -czf", command)
+            self.assertNotIn("rm -", command)
+            self.assertNotIn("m1s_sound_backups", command)
+            self.assertEqual('rm "$f"' in command, i in [2,3])
+            if i in (2,3):
+                self.assertIn('[ ! -L "$f" ]', command)
+                self.assertIn('[ ! -e "$f" ]', command)
+                self.assertFalse(self.client.run_command.call_args_list[i].kwargs["retry"])
+            result = subprocess.run(shell_command("-n"), input=command, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_success_marker_is_failure(self):
-        def failed_remote(command, **kwargs):
-            if "delete_prefix='__M1S_SOUND_DELETE_'" in command:
-                return "__M1S_SOUND_DELETE_ERROR__:0"
-            return self._remote_result(command, **kwargs)
-
-        self.client.run_command.side_effect = failed_remote
+        self.client.run_command.side_effect = lambda cmd, **kw: cmd
         with self.assertRaises(IOError):
             self.client.delete_sound("/data/musics/music-ch/custom.wav")
 
-    def test_many_files_use_bounded_chunk_commands(self):
-        paths = [f"/data/musics/music-ch/file {index:02d}.wav" for index in range(64)]
-        self.client.delete_sounds(paths)
+    def test_many_files_use_bounded_commands(self):
+        paths = [f"/data/musics/music-ch/file {i:02d}.wav" for i in range(64)]
+        self.assertEqual(self.client.delete_sounds(paths), 64)
         commands = [call.args[0] for call in self.client.run_command.call_args_list]
-        self.assertGreater(sum("printf '%s'" in command for command in commands), 1)
-        self.assertLess(max(map(len, commands)), 2048)
-        final_command = next(command for command in commands if "delete_prefix=" in command)
-        self.assertNotIn(paths[-1], final_command)
+        self.assertEqual(len(commands), 129)
+        self.assertLess(max(map(len, commands)), 760)
 
     def test_rejects_newline_in_path(self):
         with self.assertRaises(ValueError):
@@ -190,20 +146,15 @@ class SoundDeleteTests(unittest.TestCase):
             self.client.is_managed_sound_path("/data/musics/music-ch/custom.wav")
         )
 
-    def test_success_count_must_match_selection(self):
-        def wrong_count(command, **kwargs):
-            if "delete_prefix='__M1S_SOUND_DELETE_'" in command:
-                return "__M1S_SOUND_DELETE_OK__:1"
-            return self._remote_result(command, **kwargs)
+    def test_stop_if_next_file_not_confirmed(self):
+        def wrong_ack(command, **kwargs):
+            result = self._remote_result(command, **kwargs)
+            return result.replace(":removed", ":failed") if "two.wav" in command else result
 
-        self.client.run_command.side_effect = wrong_count
-        with self.assertRaises(IOError):
-            self.client.delete_sounds(
-                [
-                    "/data/musics/music-ch/one.wav",
-                    "/data/musics/music-ch/two.wav",
-                ]
-            )
+        self.client.run_command.side_effect = wrong_ack
+        with self.assertRaisesRegex(OSError, "1/3"):
+            self.client.delete_sounds([f"/data/musics/music-ch/{n}.wav" for n in ("one","two","three")])
+        self.assertEqual(self.client.run_command.call_count, 5)
 
 
 if __name__ == "__main__":

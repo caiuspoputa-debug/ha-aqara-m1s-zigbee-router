@@ -16,6 +16,8 @@ LEGACY_LOCK="$ROOT/tmp/m1s_router_topic_sync.lock"
 LOCK="$ROOT/tmp/m1s_router_topic_sync.pid"
 MAINTENANCE="$ROOT/tmp/m1s_router_mqtt_uart_maintenance"
 PENDING="$ROOT/tmp/m1s_router_mqtt_reload.pending"
+BOOT_LOG="$ROOT/tmp/post_init.log"
+LUX_RETRY="$ROOT/tmp/m1s_router_mqtt_lux.retried"
 WAIT_SECONDS="${M1S_TOPIC_SYNC_WAIT_SECONDS:-20}"
 data="${M1S_BROKER_DATA:-}"
 checksum="${M1S_BROKER_SUM:-}"
@@ -69,8 +71,30 @@ confirmed() {
         END {exit !published}
     ' "$LOG"
 }
+radio_boot_ready() {
+    # post_init brings up Telnet before releasing JN5189 and sending the
+    # startup frame. Never race it. Older kits do not log these milestones.
+    if [ -f "$BOOT_LOG" ] && awk '
+        /JN5189 Router reset released/ {released=1; ready=0}
+        /Ring light OFF sent/ && released {ready=1}
+        END {exit !ready}
+    ' "$BOOT_LOG"; then return 0; fi
+    if [ ! -r "$ROOT/proc/uptime" ]; then [ -n "$ROOT" ]; return; fi
+    awk 'NR==1 {ok=($1+0 >= 120)} END {exit !ok}' "$ROOT/proc/uptime"
+}
+initial_lux_failed() {
+    [ -f "$LOG" ] || return 1
+    awk -v start="$1" '
+        NR < start {next}
+        /MQTT connected and command topics subscribed/ {connected=1; failed=0}
+        /initial lux refresh unavailable/ && connected {failed=1}
+        /initial state, lux and telemetry published/ {failed=0}
+        /daemon exited/ {connected=0; failed=0}
+        END {exit !failed}
+    ' "$LOG"
+}
 finish_reload() {
-    rm -f "$PENDING"
+    rm -f "$PENDING" "$LUX_RETRY"
     echo M1S_ROUTER_TOPIC_SYNC_REPAIRED
     exit 0
 }
@@ -124,7 +148,10 @@ if [ -n "$checksum" ]; then
             mv -f "$temp.backup" "$BROKER.before_shared" || defer
         # The marker precedes the atomic commit. Even if HA loses its reply,
         # an identical file on the next pass cannot hide a missed reload.
-        if [ "$enabled" = 1 ]; then echo restart > "$PENDING" || defer; fi
+        if [ "$enabled" = 1 ]; then
+            echo restart > "$PENDING" || defer
+            rm -f "$LUX_RETRY"
+        fi
         chmod 600 "$temp" && mv -f "$temp" "$BROKER" || defer
         temp=''
     fi
@@ -144,7 +171,9 @@ if [ ! -x "$SERVICE" ]; then
     [ -z "$checksum" ] && skip
     defer
 fi
-if [ "$auto" = 0 ] && [ ! -e "$PENDING" ]; then
+radio_boot_ready || defer
+retry_lux=0
+if [ "$auto" = 0 ] && [ ! -e "$PENDING" ] && ! initial_lux_failed 1; then
     echo M1S_ROUTER_BROKER_ONLY
     exit 0
 fi
@@ -153,29 +182,46 @@ if topic_ok; then
     if [ -e "$PENDING" ]; then
         first_line=$(cat "$PENDING")
     elif running; then
-        echo M1S_ROUTER_TOPIC_SYNC_READY
-        exit 0
+        if initial_lux_failed 1; then
+            retry_lux=1
+        else
+            echo M1S_ROUTER_TOPIC_SYNC_READY
+            exit 0
+        fi
     fi
     case "$first_line" in
         ''|*[!0-9]*) :;;
         *) # The daemon is already retrying. Do not bounce it every minute.
             if running; then
                 if confirmed; then finish_reload; fi
-                defer
+                initial_lux_failed "$first_line" || defer
+                retry_lux=1
             fi
-            case "$service_status" in ROUTER_MQTT_IO_WAITING*) defer;; esac;;
+            case "$service_status" in ROUTER_MQTT_IO_WAITING*) defer;; esac
+            [ ! -e "$LUX_RETRY" ] || defer;;
     esac
 fi
 
 # Do not interrupt a WAV receiver, the persistent UART owner or maintenance.
 [ ! -e "$MAINTENANCE" ] || defer
 listeners=$(netstat -lnt 2>/dev/null) || defer
-if printf '%s\n' "$listeners" | grep -q -e ':12347 ' -e ':12348 ' -e ':1886 '; then
+if printf '%s\n' "$listeners" | grep -q -e ':12347 ' -e ':12348 ' -e ':12349 ' -e ':1886 '; then
     defer
+fi
+# Reserve a single recovery attempt per failed initial publication. A later
+# connection may still complete normally. A broker change resets this guard.
+if [ "$retry_lux" = 1 ]; then
+    [ ! -e "$LUX_RETRY" ] || defer
+    (set -C; echo attempted > "$LUX_RETRY") 2>/dev/null || defer
 fi
 first_line=1
 if [ -f "$LOG" ]; then first_line=$(( $(wc -l < "$LOG") + 1 )); fi
-echo restart > "$PENDING" || defer
+if [ "$retry_lux" = 1 ]; then
+    # Keep a numeric cursor even on a failed restart, not a fresh restart request.
+    echo "$first_line" > "$PENDING" || defer
+else
+    echo restart > "$PENDING" || defer
+fi
 "$SERVICE" restart >"$ROOT/tmp/m1s_router_topic_sync_restart.log" 2>&1 || defer
 echo "$first_line" > "$PENDING" || defer
 waited=0

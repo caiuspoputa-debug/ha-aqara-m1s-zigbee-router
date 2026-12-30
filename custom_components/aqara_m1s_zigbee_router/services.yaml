@@ -116,8 +116,8 @@ run_command:
         text:
 
 upload_sound:
-  name: Upload WAV sound
-  description: Upload a WAV file directly to /data/musics/music-ch on the Aqara M1S.
+  name: Upload WAV files
+  description: Upload one WAV or a flat ZIP of WAV files to music-ch. Each file is verified by size and SHA-256. At least 8 MiB must remain free.
   fields:
     host:
       name: Hub IP
@@ -126,15 +126,15 @@ upload_sound:
       selector:
         text:
     source:
-      name: WAV file
+      name: WAV or ZIP file
       required: true
       selector:
         file:
-          accept: audio/wav,.wav
+          accept: audio/wav,.wav,.zip,application/zip
 
 delete_sound:
   name: Delete WAV sound
-  description: Delete a WAV below /data/musics, except protected system sounds in /data/musics/music-us.
+  description: Delete one WAV path or a YAML list of paths below /data/musics. The music-us folder is protected.
   fields:
     confirm:
       name: Confirm deletion
