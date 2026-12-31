@@ -37,7 +37,7 @@ for node in tree.body:
     elif isinstance(node, ast.Assign):
         nodes.append(node)
     elif isinstance(node, ast.ClassDef) and node.name in (
-        "GroupMember", "AqaraM1SMediaGroupManager"
+        "GroupMember", "GroupSourceBuffer", "AqaraM1SMediaGroupManager"
     ):
         nodes.append(node)
 module = types.ModuleType("m1s_cohort_manager_test")

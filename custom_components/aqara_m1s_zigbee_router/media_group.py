@@ -76,6 +76,11 @@ GROUP_PREBUFFER_SECONDS = 2.50
 GROUP_REBUFFER_RESUME_SECONDS = 2.00
 GROUP_REMOTE_PREFILL_SECONDS = 1.40
 GROUP_JITTER_BUFFER_CHUNKS = max(1, round(GROUP_JITTER_BUFFER_SECONDS / CHUNK_SECONDS))
+# This is upstream of the common clock. Leave startup, clock recovery, RT2
+# lookahead and the separate late-join history on their original thresholds.
+RADIO_SOURCE_MAX_SECONDS = 15
+RADIO_SOURCE_MAX_CHUNKS = int(RADIO_SOURCE_MAX_SECONDS / CHUNK_SECONDS)
+RADIO_SOURCE_GROW_CHUNKS = round(1.0 / CHUNK_SECONDS)
 GROUP_PREBUFFER_CHUNKS = max(1, round(GROUP_PREBUFFER_SECONDS / CHUNK_SECONDS))
 GROUP_REBUFFER_RESUME_CHUNKS = max(1, round(GROUP_REBUFFER_RESUME_SECONDS / CHUNK_SECONDS))
 GROUP_REMOTE_PREFILL_CHUNKS = max(1, round(GROUP_REMOTE_PREFILL_SECONDS / CHUNK_SECONDS))
@@ -286,6 +291,33 @@ class GroupMember:
         return f"{self.name}@{self.client.host}"
 
 
+class GroupSourceBuffer(asyncio.Queue[bytes]):
+    """Single-producer PCM queue. Only real surplus can grow radio headroom."""
+
+    def __init__(self, media_id: str | None, media_url: str | None) -> None:
+        super().__init__(maxsize=RADIO_SOURCE_MAX_CHUNKS)
+        self.limit_chunks = GROUP_JITTER_BUFFER_CHUNKS
+        self.playing = False
+        http = ("http://", "https://")
+        online = bool(media_url and media_url.lower().startswith(http))
+        self.direct_http = bool(online and media_id and media_id.lower().startswith(http))
+        self.radio = bool(
+            online and media_id and media_id.startswith(RADIO_BROWSER_MEDIA_PREFIX)
+        )
+
+    def full(self) -> bool:
+        return self.qsize() >= self.limit_chunks
+
+    def put_nowait(self, item: bytes) -> None:
+        # Queue.put also calls put_nowait. Keep backpressure during startup
+        # and for files/Cast. Never delay consumption to reach a new target.
+        super().put_nowait(item)
+        if self.playing and self.radio and self.full() and self.limit_chunks < self.maxsize:
+            self.limit_chunks = min(
+                self.maxsize, self.limit_chunks + RADIO_SOURCE_GROW_CHUNKS
+            )
+
+
 class AqaraM1SMediaGroupManager:
     """Own one HA-clocked PCM timeline and independent multi-room receivers."""
 
@@ -312,6 +344,7 @@ class AqaraM1SMediaGroupManager:
         self.track_title: str | None = None
         self.track_artist: str | None = None
         self.icy_station: str | None = None
+        self._source_queue: GroupSourceBuffer | None = None
         self.metadata_task: asyncio.Task | None = None
         self.volume = 0.05
         self.muted = False
@@ -793,7 +826,19 @@ class AqaraM1SMediaGroupManager:
             "sync_lead_seconds": self._prefill_target() * CHUNK_SECONDS,
             "initial_preroll_seconds": INITIAL_PREROLL_SECONDS,
             "join_boundary_seconds": JOIN_BOUNDARY_SECONDS,
-            "group_jitter_buffer_seconds": GROUP_JITTER_BUFFER_SECONDS,
+            "group_jitter_buffer_seconds": (
+                RADIO_SOURCE_MAX_SECONDS
+                if self._source_queue is not None and self._source_queue.radio
+                else GROUP_JITTER_BUFFER_SECONDS
+            ),
+            "source_buffer_ms": (
+                self._source_queue.qsize() * GROUP_TRANSPORT_PERIOD_MS
+                if self._source_queue is not None else 0
+            ),
+            "source_buffer_limit_ms": (
+                self._source_queue.limit_chunks * GROUP_TRANSPORT_PERIOD_MS
+                if self._source_queue is not None else 0
+            ),
             "group_prebuffer_seconds": GROUP_PREBUFFER_SECONDS,
             "group_rebuffer_resume_seconds": GROUP_REBUFFER_RESUME_SECONDS,
             "group_remote_prefill_seconds": self._prefill_target() * CHUNK_SECONDS,
@@ -1101,6 +1146,12 @@ class AqaraM1SMediaGroupManager:
         def update(title: str | None, artist: str | None, station: str | None) -> None:
             if generation != self._generation or not self.desired_playing or self._shutting_down:
                 return
+            # Only the existing ICY reader can promote a direct HTTP stream.
+            # It excludes Cast before opening a connection. Generic media
+            # titles or external metadata are not evidence of radio.
+            queue = self._source_queue
+            if queue is not None and queue.direct_http and (station or title):
+                queue.radio = True
             values = (title, artist, station)
             if values != (self.track_title, self.track_artist, self.icy_station):
                 self.track_title, self.track_artist, self.icy_station = values
@@ -1783,7 +1834,7 @@ class AqaraM1SMediaGroupManager:
         self._ensure_periodic_receiver_resync_task()
         _LOGGER.info(
             "M1S group FFmpeg started pid=%s source=%s members=%s "
-            "chunk_ms=%s jitter_ms=%s prebuffer_ms=%s remote_prefill_ms=%s",
+            "chunk_ms=%s initial_jitter_ms=%s prebuffer_ms=%s remote_prefill_ms=%s",
             process.pid,
             self._safe_media_for_log(self.media_url),
             [m.diagnostic_name for m in self.active_members],
@@ -2994,13 +3045,12 @@ class AqaraM1SMediaGroupManager:
     async def _broadcast_loop(
         self, process: asyncio.subprocess.Process, generation: int
     ) -> None:
-        """Produce into one 4 s jitter buffer and clock one shared PCM timeline."""
-        if process.stdout is None:
+        """Feed the common clock from one bounded, session-local PCM queue."""
+        if process.stdout is None or generation != self._generation:
             return
 
-        source_queue: asyncio.Queue[bytes] = asyncio.Queue(
-            maxsize=GROUP_JITTER_BUFFER_CHUNKS
-        )
+        source_queue = GroupSourceBuffer(self.media_id, self.media_url)
+        self._source_queue = source_queue
         producer_done = asyncio.Event()
         producer_error: Exception | None = None
 
@@ -3079,6 +3129,7 @@ class AqaraM1SMediaGroupManager:
             await self._prime_initial_cohort(source_queue, generation)
             if not self.ready_members:
                 raise RuntimeError("group has no aligned receiver after prefill")
+            source_queue.playing = True
 
             while not self._shutting_down:
                 if generation != self._generation or not self.desired_playing:
@@ -3186,9 +3237,19 @@ class AqaraM1SMediaGroupManager:
                     if raw_chunk is None
                     else self._apply_live_pcm_gain(raw_chunk)
                 )
+                # Reading ahead can reveal EOF up to 11 s earlier. While the
+                # surplus is still queued, RT2 must see the same opportunity
+                # to fill as it did with the original 4 s producer window.
+                radio_surplus = (
+                    source_queue.radio
+                    and source_queue.qsize() >= GROUP_JITTER_BUFFER_CHUNKS
+                )
                 await self._publish_period(
                     chunk, source_queue, generation,
-                    allow_fill=raw_chunk is not None and not producer_done.is_set(),
+                    allow_fill=(
+                        raw_chunk is not None
+                        and (not producer_done.is_set() or radio_surplus)
+                    ),
                 )
 
         except asyncio.CancelledError:
@@ -3197,6 +3258,8 @@ class AqaraM1SMediaGroupManager:
             self._last_failure = str(err)
             _LOGGER.warning("M1S group broadcaster failed: %s", err)
         finally:
+            if self._source_queue is source_queue:
+                self._source_queue = None
             if generation == self._generation:
                 self._source_rebuffering = bool(self.desired_playing)
                 self._signal_update()
@@ -4096,6 +4159,29 @@ class AqaraM1SMediaGroup(MediaPlayerEntity, RestoreEntity):
 
     _attr_name = "M1S Media Group"
     _attr_unique_id = "aqara_m1s_media_group"
+    # Recorder filters these keys before its 16 KiB check. Keep all live
+    # attributes for dashboards, automation templates and troubleshooting.
+    # Source, resume intent, mute, gain and membership stay in history.
+    _unrecorded_attributes = frozenset({
+        "member_diagnostics_by_entry_id", "member_receiver_health",
+        "member_stale_health_samples", "member_shared_lag_ms",
+        "member_lag_age_seconds", "member_retry_backoff_seconds",
+        "member_prepare_failures", "member_last_error",
+        "member_local_volume_levels", "member_local_volume_errors",
+        "group_offset_ms", "join_at_timestamp_seconds", "rt_install_errors",
+        "rt2_buffer_ms", "rt2_remaining_ms", "rt2_sample_age_ms",
+        "rt2_last_recovery", "rt2_buffer_deferrals", "rt2_extra_sent_ms",
+        "adaptive_member_rate", "adaptive_member_error_ms",
+        "adaptive_member_corrections", "drift_member_delay_ms",
+        "drift_member_delta_from_baseline_ms", "drift_member_trend_ms_per_minute",
+        "drift_member_estimated_ppm", "drift_member_samples",
+        "drift_latest_alsa_delay_spread_ms", "receiver_timing_change_spread_ms",
+        "stream_sequence", "stream_timestamp_seconds", "tcp_batch_pending_periods",
+        "shared_fanout_oldest_sequence", "shared_fanout_newest_sequence",
+        "shared_fanout_buffer_depth_ms", "source_buffer_ms", "source_buffer_limit_ms",
+        "pcm_age_seconds", "last_manual_resync_age_seconds",
+        "last_receiver_resync_age_seconds", "startup_restore_remaining_seconds",
+    })
     _attr_device_class = MediaPlayerDeviceClass.SPEAKER
     _attr_should_poll = False
     _attr_volume_step = 0.0001

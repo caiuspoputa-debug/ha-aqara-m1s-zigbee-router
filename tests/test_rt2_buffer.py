@@ -34,7 +34,8 @@ for n in source.body:
                 exec(compile(ast.Module([n],[]), "constants", "exec"))
             except NameError:
                 pass
-exec(compile(ast.Module([manager],[]), "transport", "exec"))
+source_buffer = next(n for n in source.body if getattr(n, "name", "") == "GroupSourceBuffer")
+exec(compile(ast.Module([source_buffer,manager],[]), "transport", "exec"))
 
 def group(connections=(), radio=True):
     m = AqaraM1SMediaGroupManager()
@@ -57,6 +58,7 @@ def group(connections=(), radio=True):
     m._update_adaptive_sync_rates=lambda:None
     m._intent_generation = m._generation = 1
     m.media_id = RADIO_BROWSER_MEDIA_PREFIX+"test" if radio else "file"
+    m.media_url = "https://example.invalid/radio" if radio else "file"
     m._rt_extra_chunks = m._sequence = m._transport_released_sequence = m._transport_batch_origin = 0
     m._fanout_lock = asyncio.Lock()
     m._fanout_condition = asyncio.Condition(m._fanout_lock)

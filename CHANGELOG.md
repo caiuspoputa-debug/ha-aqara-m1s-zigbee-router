@@ -1,3 +1,17 @@
+# 0.37.53 · Istoric M1S și rezervă adaptivă pentru radio online
+
+## Istoric Home Assistant
+
+La grupurile M1S mari, diagnosticele pe huburi puteau depăși limita Recorder de 16.384 de octeți. Home Assistant omitea atunci toate atributele actualizării din istoric. Versiunea 0.37.53 exclude de la arhivare diagnosticele voluminoase și contoarele care se schimbă continuu. Aceste informații rămân disponibile în timp real. Sursa, volumul, MUTE, apartenența la grup și opțiunea de reluare după repornire se păstrează.
+
+## Radio online în grup
+
+Pornirea păstrează pragul de 2,5 secunde. După pornire, când sursa trimite audio în avans, rezerva comună din Home Assistant crește treptat de la o capacitate de 4 secunde până la aproximativ 15 secunde. Limita exactă este de 428 de blocuri PCM a câte 35 ms, adică 14,98 secunde. Un post care transmite strict în timp real poate menține o rezervă mai mică.
+
+Sunt eligibile posturile Radio Browser redate prin HTTP sau HTTPS și fluxurile HTTP directe identificate prin metadate ICY. Fișierele locale, USB, Cast și playerele individuale păstrează comportamentul anterior. Ceasul comun, rezerva RT2 de 5 secunde și istoricul de 6 secunde pentru resincronizare rămân neschimbate.
+
+În Instrumente pentru dezvoltatori → Stări, selectează `media_player.m1s_media_group`. Atributul `source_buffer_ms` arată cât audio este disponibil în HA, iar `source_buffer_limit_ms` indică limita curentă. Ambele valori sunt în milisecunde. Nu sunt necesare modificări în YAML sau pe huburi.
+
 # 0.37.52 · Gestionarea sunetelor WAV și pornirea routerelor M1S
 
 - În Configurare → Încarcă sunete WAV sau ZIP se poate trimite un singur WAV, un lot pregătit cu bifa „Mai adaug un fișier înainte de transfer” sau un ZIP cu WAV-uri direct în arhivă. La ultima selecție lasă bifa dezactivată și apasă Trimite. Destinația rămâne `/data/musics/music-ch`. Sunt acceptate WAV PCM mono la 32 kHz / 32 biți sau 16 kHz / 16 biți, maximum 20 MiB pe fișier, 64 fișiere și 64 MiB pe lot.
